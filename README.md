@@ -17,6 +17,7 @@ A lightweight, native macOS menu-bar launcher that replaces Spotlight for everyd
 - **AI memory cards**: batch-generated one-line summaries, tags, and entities per document, stored in a lightweight SQLite-based graph.
 - **Quick Look** preview (`⌘Y`), **reveal in Finder** (`⌘Enter`), **copy path** (`⌘C`).
 - **Settings window** with four tabs (General, AI engine, Indexing, Status/cache) and launch-at-login via `SMAppService`.
+- **Updater**: manual, checksum-verified in-app updates from GitHub releases (Settings → Update); no automatic checks.
 
 ## Architecture
 
@@ -44,7 +45,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the FFI surface, SQLite sch
 
 ## Install
 
-1. Download `bbama-0.1.0-arm64.dmg` from the [latest release](https://github.com/baekenough/bbama/releases/latest) (Apple Silicon, macOS 14+).
+1. Download `bbama-<version>-arm64.dmg` from the [latest release](https://github.com/baekenough/bbama/releases/latest) (Apple Silicon, macOS 14+).
 2. Open the DMG and drag `bbama.app` into Applications.
 3. The app is ad-hoc signed and not notarized, so Gatekeeper blocks the first launch. Use either option:
    - Right-click (Control-click) `bbama.app` in Applications, choose **Open**, then **Open** again.
@@ -53,6 +54,18 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the FFI surface, SQLite sch
 4. Install [Bun](https://bun.sh) (`brew install oven-sh/bun/bun` or `curl -fsSL https://bun.sh/install | bash`). It is required for indexing HWP/PDF/Office documents. If the configured path does not exist, the app searches `/opt/homebrew/bin`, `/usr/local/bin`, `~/.bun/bin`, `~/.local/bin`, and `/usr/bin`, in that order. You can change the path in Settings.
 5. Optional, for AI search: install the `claude` or `codex` CLI and log in.
 6. Optional: grant Full Disk Access (System Settings → Privacy & Security → Full Disk Access) if you want the home folder fully indexed.
+
+## Updating
+
+bbama has a manual in-app updater. It never checks for updates automatically and shows no notifications; it only runs when you ask it to.
+
+1. Open Settings → **업데이트** (Update) and click **업데이트 확인** (Check for updates).
+2. If a newer GitHub release exists, its release notes are shown and you can choose to install it.
+3. bbama downloads the release DMG, verifies it against the SHA-256 digest of the release asset, then quits, replaces the app, and relaunches.
+
+In-place installation requires bbama to be in a writable location such as `/Applications`; otherwise the updater reports that it cannot install.
+
+The updater first shipped in 0.1.1. If you are on 0.1.0, which has no updater, install 0.1.1 manually once (see [Install](#install)); later updates can then be done in-app.
 
 ## Build from source
 
@@ -67,7 +80,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the FFI surface, SQLite sch
 # Build the full app bundle -> dist/bbama.app
 ./scripts/build-app.sh
 
-# Build a DMG installer -> dist/bbama-0.1.0-arm64.dmg
+# Build a DMG installer -> dist/bbama-<version>-arm64.dmg
+# (the version is read from the root VERSION file by both build scripts)
 ./scripts/build-dmg.sh
 
 # Launch

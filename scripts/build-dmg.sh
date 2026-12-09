@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="bbama"
-VERSION="0.1.0"
+VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
 APP_BUNDLE="$ROOT_DIR/dist/${APP_NAME}.app"
 DMG_NAME="${APP_NAME}-${VERSION}-arm64.dmg"
 DMG_OUT="$ROOT_DIR/dist/${DMG_NAME}"

@@ -9,6 +9,8 @@ struct SettingsView: View {
     @State private var connectionTestMessage: String? = nil
     @State private var isTestingConnection: Bool = false
     @State private var newExcludedDir: String = ""
+    @State private var showInstallConfirm: Bool = false
+    @ObservedObject private var updater = UpdateManager.shared
 
     private let allExtensions = [
         "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv"
@@ -27,6 +29,9 @@ struct SettingsView: View {
 
             diagnosticsTab
                 .tabItem { Label("상태 · 캐시", systemImage: "chart.bar.doc.horizontal") }
+
+            updateTab
+                .tabItem { Label("업데이트", systemImage: "arrow.down.circle") }
         }
         .padding(16)
         .frame(width: 560, height: 430)
@@ -271,6 +276,122 @@ struct SettingsView: View {
                 }
                 .frame(height: 170)
             }
+        }
+    }
+
+    // MARK: - 5. Update Tab (manual only — no background checks)
+    private var updateTab: some View {
+        Form {
+            Section("버전 정보") {
+                LabeledContent("현재 버전", value: updater.currentVersionDisplay)
+                if let latest = updater.latestRelease {
+                    LabeledContent("최신 릴리즈", value: latest.version)
+                }
+
+                HStack {
+                    Button {
+                        Task { await updater.checkForUpdates() }
+                    } label: {
+                        if updater.phase == .checking {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("업데이트 확인")
+                        }
+                    }
+                    .disabled(updater.isBusy || updater.phase == .readyToInstall)
+
+                    updateStatusText
+                    Spacer()
+                }
+            }
+
+            if updater.isUpdateAvailable, let latest = updater.latestRelease {
+                Section("v\(latest.version) 릴리즈 노트") {
+                    ScrollView {
+                        Text(latest.body?.isEmpty == false ? latest.body! : "릴리즈 노트가 없습니다.")
+                            .font(.caption)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 110)
+
+                    updateProgressView
+
+                    HStack {
+                        if updater.phase == .readyToInstall {
+                            Button("설치 후 재시작") { showInstallConfirm = true }
+                                .buttonStyle(.borderedProminent)
+                        } else {
+                            Button("업데이트") {
+                                Task { await updater.downloadAndPrepare() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(updater.isBusy || updater.installBlockReason != nil)
+                        }
+
+                        Button("릴리즈 페이지 열기") { updater.openReleasePage() }
+
+                        Spacer()
+                    }
+
+                    if let reason = updater.installBlockReason {
+                        Text(reason)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onChange(of: updater.phase) { _, phase in
+            if phase == .readyToInstall { showInstallConfirm = true }
+        }
+        .confirmationDialog(
+            "bbama를 v\(updater.latestRelease?.version ?? "")(으)로 업데이트할까요?",
+            isPresented: $showInstallConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("설치 후 재시작") { updater.installAndRelaunch() }
+            Button("나중에", role: .cancel) {}
+        } message: {
+            Text("bbama가 종료된 뒤 새 버전으로 교체되고 자동으로 다시 실행됩니다.")
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusText: some View {
+        switch updater.phase {
+        case .upToDate:
+            Text("최신 버전입니다").font(.caption).foregroundStyle(.secondary)
+        case .updateAvailable, .downloading, .verifying, .preparing, .readyToInstall, .installing:
+            if let latest = updater.latestRelease {
+                Text("새 버전 v\(latest.version) 사용 가능").font(.caption).foregroundStyle(.blue)
+            }
+        case .failed(let message):
+            Text(message).font(.caption).foregroundStyle(.red).lineLimit(3)
+        case .idle, .checking:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var updateProgressView: some View {
+        switch updater.phase {
+        case .downloading(let fraction):
+            VStack(alignment: .leading, spacing: 4) {
+                ProgressView(value: fraction)
+                Text("다운로드 중 \(Int(fraction * 100))%").font(.caption).foregroundStyle(.secondary)
+            }
+        case .verifying:
+            HStack { ProgressView().controlSize(.small); Text("검증 중").font(.caption) }
+        case .preparing:
+            HStack { ProgressView().controlSize(.small); Text("설치 준비 중").font(.caption) }
+        case .readyToInstall:
+            Text("설치 준비가 완료되었습니다. 설치하면 bbama가 재시작됩니다.").font(.caption).foregroundStyle(.secondary)
+        case .installing:
+            HStack { ProgressView().controlSize(.small); Text("설치 중 — 앱을 재시작합니다").font(.caption) }
+        default:
+            EmptyView()
         }
     }
 

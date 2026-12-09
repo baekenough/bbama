@@ -42,7 +42,19 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the FFI surface, SQLite sch
 - Python 3 (used by `build-app.sh` to write the `.icns` file) and `codesign` (ad-hoc signing).
 - Optional, for AI features: the `claude` (Claude Code) and/or `codex` CLI, already logged in. Default lookup paths are `/opt/homebrew/bin/{claude,codex,bun}`; paths can be changed in Settings.
 
-## Build and run
+## Install
+
+1. Download `bbama-0.1.0-arm64.dmg` from the [latest release](https://github.com/baekenough/bbama/releases/latest) (Apple Silicon, macOS 14+).
+2. Open the DMG and drag `bbama.app` into Applications.
+3. The app is ad-hoc signed and not notarized, so Gatekeeper blocks the first launch. Use either option:
+   - Right-click (Control-click) `bbama.app` in Applications, choose **Open**, then **Open** again.
+   - Or remove the quarantine flag: `xattr -dr com.apple.quarantine /Applications/bbama.app`
+   - On recent macOS the right-click route may not offer **Open**. In that case, try launching the app once, then go to System Settings → Privacy & Security and click **Open Anyway**.
+4. Install [Bun](https://bun.sh) (`brew install oven-sh/bun/bun` or `curl -fsSL https://bun.sh/install | bash`). It is required for indexing HWP/PDF/Office documents. If the configured path does not exist, the app searches `/opt/homebrew/bin`, `/usr/local/bin`, `~/.bun/bin`, `~/.local/bin`, and `/usr/bin`, in that order. You can change the path in Settings.
+5. Optional, for AI search: install the `claude` or `codex` CLI and log in.
+6. Optional: grant Full Disk Access (System Settings → Privacy & Security → Full Disk Access) if you want the home folder fully indexed.
+
+## Build from source
 
 ```bash
 # Install the worker dependency (kordoc) - build-app.sh copies workers/kordoc
@@ -66,7 +78,7 @@ open dist/bbama.app
 
 ## Usage
 
-1. Launch the app; it lives in the menu bar.
+1. Launch the app (see [Install](#install) for the first-launch steps); it lives in the menu bar.
 2. Press `⌥Space` (or your chosen hotkey) to open the launcher and start typing.
 3. Keys in the launcher:
 
@@ -79,7 +91,7 @@ open dist/bbama.app
 | `Tab` | Run AI natural-language search |
 | `⇧Tab` | Run AI search, bypassing the cache |
 
-4. For AI features, pick `claude` or `codex` in Settings and make sure the CLI is installed and logged in. Full Disk Access may be needed for indexing the home folder.
+4. For AI features, pick `claude` or `codex` in Settings and make sure the CLI is installed and logged in.
 
 ## Data location
 
@@ -102,4 +114,4 @@ bbama/
 
 ## License
 
-License: not yet specified.
+Released under the [MIT License](LICENSE).

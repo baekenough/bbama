@@ -1,0 +1,839 @@
+import AppKit
+import SwiftUI
+
+struct LauncherView: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            searchHeader
+            Rectangle()
+                .fill(
+                    LinearGradient(
+                        colors: state.isAISearching
+                            ? [.purple.opacity(0.6), .cyan.opacity(0.6), .purple.opacity(0.6)]
+                            : [.primary.opacity(0.12), .primary.opacity(0.06)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(height: state.isAISearching ? 1.5 : 1)
+                .animation(.easeInOut(duration: 0.25), value: state.isAISearching)
+            resultsList
+            Divider().opacity(0.28)
+            footerBar
+        }
+        .frame(width: 700, height: 500)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.28),
+                            Color.white.opacity(0.08),
+                            Color.purple.opacity(state.isAISearching ? 0.35 : 0.08)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1
+                )
+        )
+        .background(ShortcutMonitorView(state: state))
+    }
+
+    private var searchHeader: some View {
+        HStack(spacing: 13) {
+            ZStack {
+                Circle()
+                    .fill(
+                        state.isAISearching
+                            ? LinearGradient(colors: [.purple.opacity(0.28), .cyan.opacity(0.22)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                            : LinearGradient(colors: [.primary.opacity(0.07), .primary.opacity(0.03)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    )
+                    .frame(width: 34, height: 34)
+
+                Image(systemName: state.isAISearching ? "sparkles" : "magnifyingglass")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(
+                        state.isAISearching
+                            ? AnyShapeStyle(LinearGradient(colors: [.purple, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            : AnyShapeStyle(.secondary)
+                    )
+                    .symbolEffect(.pulse, isActive: state.isAISearching)
+            }
+
+            LauncherSearchField(
+                text: $state.query,
+                focusNonce: state.focusNonce,
+                placeholder: "앱, 파일명, 수식 또는 \"그때 그 문서 뭐더라…\"",
+                onTextChange: { newText in
+                    state.onQueryChanged(newText)
+                },
+                onMoveUp: { state.moveSelection(-1) },
+                onMoveDown: { state.moveSelection(1) },
+                onSubmit: { cmdHeld in state.activateSelected(revealInFinder: cmdHeld) },
+                onTab: { shiftHeld in state.triggerAISearch(bypassCache: shiftHeld) },
+                onEscape: {
+                    if state.isAISearching {
+                        state.cancelAISearch()
+                    } else {
+                        state.onRequestHideLauncher?()
+                    }
+                }
+            )
+            .frame(height: 30)
+
+            if state.isAISearching {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("분석 중")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.purple.opacity(0.12))
+                .clipShape(Capsule())
+            } else if !state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    state.triggerAISearch(bypassCache: false)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("AI 찾기")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Tab")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.white.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        LinearGradient(
+                            colors: [Color(red: 0.45, green: 0.28, blue: 0.88), Color(red: 0.25, green: 0.48, blue: 0.92)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .clipShape(Capsule())
+                    .shadow(color: Color.purple.opacity(0.25), radius: 4, y: 1)
+                }
+                .buttonStyle(.plain)
+                .help("Tab: AI 자연어 검색 / ⇧Tab: 캐시 무시 강제 재검색")
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+    }
+
+    private var resultsList: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 3) {
+                    if let err = state.aiErrorText {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text(err)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Color.orange.opacity(0.10))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.horizontal, 4)
+                        .padding(.bottom, 4)
+                    }
+
+                    if state.rows.isEmpty && !state.isAISearching {
+                        emptyPlaceholder
+                    } else {
+                        ForEach(Array(state.rows.enumerated()), id: \.element.id) { idx, row in
+                            if let header = sectionHeader(at: idx) {
+                                HStack(spacing: 6) {
+                                    Text(header)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.top, idx == 0 ? 4 : 10)
+                                .padding(.bottom, 2)
+                            }
+
+                            LauncherRowView(
+                                row: row,
+                                liveQuery: state.query.trimmingCharacters(in: .whitespacesAndNewlines),
+                                isSelected: idx == state.selectedIndex,
+                                appScanner: state.appScanner
+                            )
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                state.selectedIndex = idx
+                                state.activateSelected(revealInFinder: NSEvent.modifierFlags.contains(.command))
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 8)
+                .padding(.horizontal, 10)
+            }
+            .onChange(of: state.selectedIndex) { _, newIdx in
+                if state.rows.indices.contains(newIdx) {
+                    withAnimation(.easeOut(duration: 0.08)) {
+                        proxy.scrollTo(state.rows[newIdx].id, anchor: .center)
+                    }
+                }
+            }
+        }
+    }
+
+    private func sectionHeader(at idx: Int) -> String? {
+        guard state.rows.indices.contains(idx) else { return nil }
+        let current = sectionCategory(for: state.rows[idx])
+        if idx == 0 {
+            return current
+        }
+        let prev = sectionCategory(for: state.rows[idx - 1])
+        return current == prev ? nil : current
+    }
+
+    private func sectionCategory(for row: LauncherRow) -> String? {
+        switch row {
+        case .aiTrigger: return nil
+        case .aiDocument: return "AI 자연어 추천"
+        case .instant(let item):
+            switch item {
+            case .calculator: return "계산기"
+            case .app: return "애플리케이션"
+            case .document:
+                return state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "최근 문서"
+                    : "로컬 문서"
+            }
+        }
+    }
+
+    private var emptyPlaceholder: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(Color.primary.opacity(0.05))
+                    .frame(width: 54, height: 54)
+                Image(systemName: "text.magnifyingglass")
+                    .font(.system(size: 24, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            Text(state.query.isEmpty
+                 ? "문서 \(state.stats.ok_documents)개 인덱싱됨 · 기억 카드 \(state.stats.memory_card_count)개"
+                 : "Tab 또는 Enter로 \(state.settingsStore.settings.provider.shortName) 자연어 검색을 실행하세요")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text("예: \"작년에 받은 견적서 뭐였지\" · \"ㅋㅋㅇ\" · \"1200 * 12\"")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.tertiary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 300)
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(state.isAISearching || state.isScanning ? Color.purple : Color.green.opacity(0.85))
+                    .frame(width: 6.5, height: 6.5)
+
+                if let status = state.aiStatusText {
+                    Text(status)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text(String(format: "즉시 %.1fms · %@ · 문서 %d개", state.instantElapsedMs, state.settingsStore.settings.provider.shortName, state.stats.ok_documents))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary.opacity(0.8))
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer()
+
+            HStack(spacing: 9) {
+                keyHint("↩", "열기")
+                keyHint("⌘↩", "폴더")
+                keyHint("⌘Y", "미리보기")
+                keyHint("Tab", "AI")
+                keyHint("⇧Tab", "강제")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(Color.primary.opacity(0.025))
+    }
+
+    private func keyHint(_ key: String, _ label: String) -> some View {
+        HStack(spacing: 3.5) {
+            Text(key)
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundStyle(.primary.opacity(0.8))
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 2)
+                .background(Color.primary.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4.5)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 4.5))
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Custom NSTextField that emits live updates even during Korean 2-Set IME composition.
+private final class LiveSearchNSTextField: NSTextField {
+    var onLiveTextChange: ((String) -> Void)?
+
+    override func textDidChange(_ notification: Notification) {
+        super.textDidChange(notification)
+        if let tv = currentEditor() as? NSTextView {
+            onLiveTextChange?(tv.string)
+        } else {
+            onLiveTextChange?(stringValue)
+        }
+    }
+}
+
+/// Native AppKit NSTextField wrapper that handles Korean 2-Set IME composition reliably inside NSPanel.
+private struct LauncherSearchField: NSViewRepresentable {
+    @Binding var text: String
+    let focusNonce: Int
+    let placeholder: String
+    let onTextChange: (String) -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onSubmit: (Bool) -> Void
+    let onTab: (Bool) -> Void
+    let onEscape: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> LiveSearchNSTextField {
+        let tf = LiveSearchNSTextField()
+        tf.isBordered = false
+        tf.drawsBackground = false
+        tf.focusRingType = .none
+        tf.font = NSFont.systemFont(ofSize: 20, weight: .regular)
+        tf.placeholderString = placeholder
+        tf.lineBreakMode = .byTruncatingHead
+        tf.usesSingleLineMode = true
+        tf.cell?.isScrollable = true
+        tf.delegate = context.coordinator
+        tf.onLiveTextChange = { [weak coordinator = context.coordinator] s in
+            coordinator?.syncLiveString(s)
+        }
+        context.coordinator.textField = tf
+        context.coordinator.installMonitors()
+        return tf
+    }
+
+    func updateNSView(_ nsView: LiveSearchNSTextField, context: Context) {
+        context.coordinator.parent = self
+        nsView.onLiveTextChange = { [weak coordinator = context.coordinator] s in
+            coordinator?.syncLiveString(s)
+        }
+
+        // Only reset textField when launcher is explicitly re-opened/cleared (focusNonce changes),
+        // NEVER overwrite stringValue mid-typing so Korean IME composition is never interrupted!
+        if context.coordinator.lastFocusNonce != focusNonce {
+            context.coordinator.lastFocusNonce = focusNonce
+            nsView.stringValue = text
+            context.coordinator.lastEmitted = text
+            DispatchQueue.main.async {
+                nsView.window?.makeFirstResponder(nsView)
+                if let editor = nsView.currentEditor() as? NSTextView {
+                    editor.selectedRange = NSRange(location: editor.string.utf16.count, length: 0)
+                }
+            }
+        }
+    }
+
+    static func dismantleNSView(_ nsView: LiveSearchNSTextField, coordinator: Coordinator) {
+        coordinator.removeMonitors()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: LauncherSearchField
+        weak var textField: LiveSearchNSTextField?
+        var lastFocusNonce: Int = -1
+        var lastEmitted: String = ""
+        private var keyUpMonitor: Any?
+        private var textChangeObserver: NSObjectProtocol?
+
+        init(parent: LauncherSearchField) {
+            self.parent = parent
+        }
+
+        func installMonitors() {
+            if keyUpMonitor == nil {
+                keyUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyUp]) { [weak self] event in
+                    guard let self, NSApp.keyWindow is LauncherPanel else { return event }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.pollCurrentEditorString()
+                    }
+                    return event
+                }
+            }
+            if textChangeObserver == nil {
+                textChangeObserver = NotificationCenter.default.addObserver(
+                    forName: NSText.didChangeNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, NSApp.keyWindow is LauncherPanel else { return }
+                        self.pollCurrentEditorString()
+                    }
+                }
+            }
+        }
+
+        func removeMonitors() {
+            if let keyUpMonitor {
+                NSEvent.removeMonitor(keyUpMonitor)
+                self.keyUpMonitor = nil
+            }
+            if let textChangeObserver {
+                NotificationCenter.default.removeObserver(textChangeObserver)
+                self.textChangeObserver = nil
+            }
+        }
+
+        func pollCurrentEditorString() {
+            guard let tf = textField else { return }
+            let liveString = (tf.currentEditor() as? NSTextView)?.string ?? tf.stringValue
+            syncLiveString(liveString)
+        }
+
+        func syncLiveString(_ liveString: String) {
+            guard liveString != lastEmitted else { return }
+            lastEmitted = liveString
+            if parent.text != liveString {
+                parent.text = liveString
+            }
+            parent.onTextChange(liveString)
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            pollCurrentEditorString()
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            syncLiveString(textView.string)
+
+            let flags = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
+
+            switch commandSelector {
+            case #selector(NSResponder.moveDown(_:)):
+                parent.onMoveDown()
+                return true
+            case #selector(NSResponder.moveUp(_:)):
+                parent.onMoveUp()
+                return true
+            case #selector(NSResponder.insertNewline(_:)):
+                if textView.hasMarkedText() {
+                    return false
+                }
+                parent.onSubmit(flags.contains(.command))
+                return true
+            case #selector(NSResponder.insertTab(_:)):
+                parent.onTab(false)
+                return true
+            case #selector(NSResponder.insertBacktab(_:)):
+                parent.onTab(true)
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                parent.onEscape()
+                return true
+            default:
+                return false
+            }
+        }
+    }
+}
+
+private struct LauncherRowView: View {
+    let row: LauncherRow
+    let liveQuery: String
+    let isSelected: Bool
+    let appScanner: AppBundleScanner
+
+    private var isAIRow: Bool {
+        if case .aiDocument = row { return true }
+        if case .aiTrigger = row { return true }
+        return false
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            rowIcon
+            VStack(alignment: .leading, spacing: 2.5) {
+                primaryLine
+                secondaryLine
+            }
+            Spacer(minLength: 8)
+            trailingBadge
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(rowBackground)
+        .overlay(alignment: .leading) {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(
+                        isAIRow
+                            ? LinearGradient(colors: [.purple, .cyan], startPoint: .top, endPoint: .bottom)
+                            : LinearGradient(colors: [.accentColor, .accentColor.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+                    )
+                    .frame(width: 3, height: 24)
+                    .padding(.leading, 3)
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(
+                    isSelected
+                        ? (isAIRow ? Color.purple.opacity(0.35) : Color.accentColor.opacity(0.28))
+                        : (isAIRow ? Color.purple.opacity(0.10) : Color.clear),
+                    lineWidth: 1
+                )
+        )
+    }
+
+    @ViewBuilder
+    private var rowBackground: some View {
+        if isSelected {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(
+                    isAIRow
+                        ? AnyShapeStyle(LinearGradient(colors: [Color.purple.opacity(0.22), Color.blue.opacity(0.16)], startPoint: .leading, endPoint: .trailing))
+                        : AnyShapeStyle(Color.accentColor.opacity(0.18))
+                )
+        } else if case .aiDocument = row {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color.purple.opacity(0.06))
+        } else {
+            Color.clear
+        }
+    }
+
+    @ViewBuilder
+    private var rowIcon: some View {
+        switch row {
+        case .aiTrigger:
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(LinearGradient(colors: [.purple.opacity(0.25), .blue.opacity(0.22)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 30, height: 30)
+                Image(systemName: "sparkles")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(LinearGradient(colors: [.purple, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+
+        case .aiDocument(let doc):
+            Image(nsImage: appScanner.icon(for: doc.path))
+                .resizable()
+                .frame(width: 30, height: 30)
+
+        case .instant(let item):
+            switch item {
+            case .calculator:
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.orange.opacity(0.18))
+                        .frame(width: 30, height: 30)
+                    Image(systemName: "equal")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.orange)
+                }
+
+            case .app(_, _, let path, _, _):
+                Image(nsImage: appScanner.icon(for: path))
+                    .resizable()
+                    .frame(width: 30, height: 30)
+
+            case .document(_, let path, _, _, _, _, _, _, _):
+                Image(nsImage: appScanner.icon(for: path))
+                    .resizable()
+                    .frame(width: 30, height: 30)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var primaryLine: some View {
+        switch row {
+        case .aiTrigger(let query, let provider):
+            let displayQuery = liveQuery.isEmpty ? query : liveQuery
+            Text("\(provider)로 내 문서에서 찾기: \"\(displayQuery)\"")
+                .font(.system(size: 13.5, weight: .semibold))
+                .lineLimit(1)
+
+        case .aiDocument(let doc):
+            HStack(spacing: 6) {
+                Text(doc.filename)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .lineLimit(1)
+                extBadge(doc.ext)
+            }
+
+        case .instant(let item):
+            switch item {
+            case .calculator(let expr, let res, _):
+                HStack(spacing: 8) {
+                    Text(res)
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                    Text("= \(expr)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+            case .app(_, let displayName, _, _, _):
+                Text(displayName)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .lineLimit(1)
+
+            case .document(_, _, let filename, _, let ext, _, _, _, _):
+                HStack(spacing: 6) {
+                    Text(filename)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .lineLimit(1)
+                    extBadge(ext)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var secondaryLine: some View {
+        switch row {
+        case .aiTrigger:
+            Text("로컬 카탈로그·목차·기억 카드를 분석해 가장 정확한 문서를 최상단에 찾아줍니다")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+        case .aiDocument(let doc):
+            VStack(alignment: .leading, spacing: 2) {
+                Text(doc.reason)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.88))
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                    Text(breadcrumb(doc.folderPath))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+        case .instant(let item):
+            switch item {
+            case .calculator:
+                Text("Enter를 눌러 계산 결과 복사")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
+            case .app(_, _, let path, _, _):
+                Text(path)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+            case .document(_, _, _, let folderPath, _, _, let summary, _, _):
+                HStack(spacing: 5) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                    Text(breadcrumb(folderPath))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let summary, !summary.isEmpty {
+                        Text("· \(summary)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var trailingBadge: some View {
+        switch row {
+        case .aiTrigger:
+            Text("Tab / ↩")
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(.purple)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.purple.opacity(0.14))
+                .clipShape(Capsule())
+
+        case .aiDocument(let doc):
+            HStack(spacing: 4) {
+                Image(systemName: doc.fromCache ? "bolt.fill" : "sparkles")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(doc.fromCache ? .green : .purple)
+                Text("AI \(Int(min(1.0, max(0.0, doc.confidence)) * 100))%")
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(doc.fromCache ? .green : .purple)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background((doc.fromCache ? Color.green : Color.purple).opacity(0.14))
+            .clipShape(Capsule())
+            .help(doc.fromCache ? "로컬 캐시 히트 (0토큰)" : "AI 의미 매칭 신뢰도")
+
+        case .instant(.app):
+            Text("앱")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(Capsule())
+
+        case .instant(.calculator):
+            Text("계산")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.orange.opacity(0.12))
+                .clipShape(Capsule())
+
+        case .instant(.document):
+            EmptyView()
+        }
+    }
+
+    private func extBadge(_ ext: String) -> some View {
+        let lower = ext.lowercased()
+        let tint: Color = switch lower {
+        case "hwp", "hwpx": .cyan
+        case "pdf": .red
+        case "xlsx", "xls", "csv": .green
+        case "docx", "doc": .blue
+        case "pptx", "ppt": .orange
+        default: .secondary
+        }
+        return Text(lower.uppercased())
+            .font(.system(size: 9, weight: .bold, design: .rounded))
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 1.5)
+            .background(tint.opacity(0.15))
+            .foregroundStyle(tint)
+            .clipShape(Capsule())
+    }
+
+    private func breadcrumb(_ folderPath: String) -> String {
+        folderPath.replacingOccurrences(of: "/", with: " › ")
+    }
+}
+
+/// Captures Cmd+Y (Quick Look) and Cmd+C (Copy selected path) cleanly when launcher panel is key.
+private struct ShortcutMonitorView: NSViewRepresentable {
+    let state: AppState
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(state: state)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.install()
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.state = state
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.remove()
+    }
+
+    @MainActor
+    final class Coordinator {
+        var state: AppState
+        private var monitor: Any?
+
+        init(state: AppState) {
+            self.state = state
+        }
+
+        func install() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                return self.handle(event)
+            }
+        }
+
+        func remove() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        private func handle(_ event: NSEvent) -> NSEvent? {
+            guard NSApp.keyWindow is LauncherPanel else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+            if flags.contains(.command) {
+                switch event.keyCode {
+                case 16: // Cmd+Y -> Quick Look
+                    state.quickLookSelected()
+                    return nil
+                case 8: // Cmd+C -> Copy path when no text selected in search field
+                    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+                       editor.selectedRange.length > 0 {
+                        return event
+                    }
+                    if state.rows.indices.contains(state.selectedIndex),
+                       state.rows[state.selectedIndex].filePath != nil {
+                        state.copySelectedPath()
+                        return nil
+                    }
+                default:
+                    break
+                }
+            }
+            return event
+        }
+    }
+}

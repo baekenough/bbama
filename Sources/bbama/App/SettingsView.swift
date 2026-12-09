@@ -1,0 +1,301 @@
+import AppKit
+import SwiftUI
+
+struct SettingsView: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var settingsStore: SettingsStore
+
+    @State private var launchAtLogin: Bool = false
+    @State private var connectionTestMessage: String? = nil
+    @State private var isTestingConnection: Bool = false
+    @State private var newExcludedDir: String = ""
+
+    private let allExtensions = [
+        "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv"
+    ]
+
+    var body: some View {
+        TabView {
+            generalTab
+                .tabItem { Label("일반", systemImage: "gearshape") }
+
+            aiProviderTab
+                .tabItem { Label("AI 엔진", systemImage: "sparkles") }
+
+            indexingTab
+                .tabItem { Label("인덱싱", systemImage: "folder.badge.gearshape") }
+
+            diagnosticsTab
+                .tabItem { Label("상태 · 캐시", systemImage: "chart.bar.doc.horizontal") }
+        }
+        .padding(16)
+        .frame(width: 560, height: 430)
+        .onAppear {
+            launchAtLogin = settingsStore.isLaunchAtLoginEnabled
+            Task { await state.refreshStats() }
+        }
+    }
+
+    // MARK: - 1. General Tab
+    private var generalTab: some View {
+        Form {
+            Section("글로벌 런처 단축키") {
+                Picker("런처 열기 단축키", selection: $settingsStore.settings.hotkeyPreset) {
+                    ForEach(HotkeyPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+
+                if settingsStore.settings.hotkeyPreset == .commandSpace {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("⌘Space로 Spotlight를 대체하려면 macOS 시스템 설정에서 기본 Spotlight 단축키를 꺼주세요.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("macOS 키보드 단축키 설정 열기") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.keyboard?Shortcuts") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(.top, 4)
+                }
+            }
+
+            Section("시작 옵션") {
+                Toggle("로그인 시 bbama 자동 실행", isOn: $launchAtLogin)
+                    .onChange(of: launchAtLogin) { _, enabled in
+                        do {
+                            try settingsStore.setLaunchAtLogin(enabled)
+                        } catch {
+                            state.addLog("자동 실행 설정 실패: \(error.localizedDescription)", isError: true)
+                            launchAtLogin = settingsStore.isLaunchAtLoginEnabled
+                        }
+                    }
+
+                HStack {
+                    Text("전체 폴더 스캔이 막힐 경우 macOS 전체 디스크 접근 권한을 허용하세요.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("권한 설정 열기") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - 2. AI Provider Tab
+    private var aiProviderTab: some View {
+        Form {
+            Section("사용할 AI 구독 CLI") {
+                Picker("AI 엔진", selection: $settingsStore.settings.provider) {
+                    ForEach(AIProviderKind.allCases) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if settingsStore.settings.provider == .claude {
+                    TextField("claude 바이너리 경로", text: $settingsStore.settings.claudeCLIPath)
+                    TextField("검색용 모델 (빠른 모델 권장)", text: $settingsStore.settings.claudeSearchModel, prompt: Text("haiku"))
+                    TextField("기억 카드용 모델 (정밀 모델)", text: $settingsStore.settings.claudeCardModel, prompt: Text("sonnet"))
+                } else {
+                    TextField("codex 바이너리 경로", text: $settingsStore.settings.codexCLIPath)
+                    TextField("검색용 모델 (비우면 기본값)", text: $settingsStore.settings.codexSearchModel, prompt: Text("기본값 사용"))
+                    TextField("기억 카드용 모델 (비우면 기본값)", text: $settingsStore.settings.codexCardModel, prompt: Text("기본값 사용"))
+                }
+
+                HStack {
+                    Button {
+                        isTestingConnection = true
+                        connectionTestMessage = nil
+                        Task {
+                            let res = await state.testAIConnection()
+                            isTestingConnection = false
+                            switch res {
+                            case .success(let msg): connectionTestMessage = "✅ \(msg)"
+                            case .failure(let err): connectionTestMessage = "❌ \(err.localizedDescription)"
+                            }
+                        }
+                    } label: {
+                        if isTestingConnection {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("연결 테스트")
+                        }
+                    }
+                    .disabled(isTestingConnection)
+
+                    if let msg = connectionTestMessage {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+            }
+
+            Section("배치 기억 카드 & 캐시 최적화") {
+                Toggle("새 문서 스캔 후 자동으로 기억 카드 생성", isOn: $settingsStore.settings.autoBuildCards)
+                Stepper("배치당 문서 수: \(settingsStore.settings.cardBatchSize)개", value: $settingsStore.settings.cardBatchSize, in: 5...25, step: 5)
+                Text("고정 시스템 프롬프트 + doc_id 정렬 카탈로그로 Claude/Codex Prompt Cache 히트를 극대화합니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - 3. Indexing Tab
+    private var indexingTab: some View {
+        Form {
+            Section("스캔 범위 및 자동 제외") {
+                Text("홈 폴더(~) 전체를 스캔하며 시스템(~/Library), iCloud, Google Drive·Dropbox·OneDrive, 숨김 폴더(.), 개발 캐시(node_modules, .git, target 등)는 자동 제외됩니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    TextField("추가 제외 폴더 경로 (예: ~/Downloads/raw)", text: $newExcludedDir)
+                    Button("추가") {
+                        let expanded = (newExcludedDir as NSString).expandingTildeInPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !expanded.isEmpty && !settingsStore.settings.extraExcludedDirs.contains(expanded) {
+                            settingsStore.settings.extraExcludedDirs.append(expanded)
+                        }
+                        newExcludedDir = ""
+                    }
+                    .disabled(newExcludedDir.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+
+                if !settingsStore.settings.extraExcludedDirs.isEmpty {
+                    ForEach(settingsStore.settings.extraExcludedDirs, id: \.self) { dir in
+                        HStack {
+                            Text(dir).font(.caption).lineLimit(1)
+                            Spacer()
+                            Button(role: .destructive) {
+                                settingsStore.settings.extraExcludedDirs.removeAll { $0 == dir }
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+
+            Section("대상 문서 확장자 & kordoc 워커") {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 72))], spacing: 6) {
+                    ForEach(allExtensions, id: \.self) { ext in
+                        let binding = Binding<Bool>(
+                            get: { settingsStore.settings.allowedExtensions.contains(ext) },
+                            set: { on in
+                                if on {
+                                    if !settingsStore.settings.allowedExtensions.contains(ext) {
+                                        settingsStore.settings.allowedExtensions.append(ext)
+                                    }
+                                } else {
+                                    settingsStore.settings.allowedExtensions.removeAll { $0 == ext }
+                                }
+                            }
+                        )
+                        Toggle(".\(ext)", isOn: binding)
+                            .toggleStyle(.checkbox)
+                            .font(.caption)
+                    }
+                }
+
+                TextField("bun 경로", text: $settingsStore.settings.bunPath)
+                TextField("kordoc-worker.mjs 경로", text: $settingsStore.settings.kordocWorkerPath)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - 4. Diagnostics & Cache Tab
+    private var diagnosticsTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                metricCard(title: "인덱싱 문서", value: "\(state.stats.ok_documents)개", sub: "실패 \(state.stats.failed_documents)개", color: .blue)
+                metricCard(title: "AI 기억 카드", value: "\(state.stats.memory_card_count)개", sub: "대기 \(state.stats.pending_card_count)개", color: .purple)
+                metricCard(title: "캐시 절약", value: "\(state.stats.ai_cache_total_hits + state.stats.hash_card_reuses)회", sub: "검색 \(state.stats.ai_cache_total_hits) · 해시 \(state.stats.hash_card_reuses)", color: .green)
+                metricCard(title: "DB 크기", value: ByteCountFormatter.string(fromByteCount: Int64(state.stats.db_size_bytes), countStyle: .file), sub: "그래프 \(state.stats.graph_node_count)노드", color: .orange)
+            }
+
+            HStack(spacing: 10) {
+                Button("지금 재스캔") {
+                    Task { await state.triggerFullScan() }
+                }
+                .disabled(state.isScanning)
+
+                Button(state.isBuildingCards ? "카드 생성 중단" : "미완료 기억 카드 생성") {
+                    if state.isBuildingCards {
+                        state.cancelBuildMemoryCards()
+                    } else {
+                        Task { await state.triggerBuildMemoryCards() }
+                    }
+                }
+
+                Button("AI 캐시 비우기") {
+                    Task { await state.clearAICache() }
+                }
+
+                Spacer()
+
+                Button("인덱스 초기화", role: .destructive) {
+                    Task { await state.resetIndex() }
+                }
+            }
+            .controlSize(.small)
+
+            GroupBox("최근 활동 로그") {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(state.logs) { entry in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(entry.timestamp, style: .time)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                                Text(entry.message)
+                                    .font(.caption)
+                                    .foregroundStyle(entry.isError ? .red : .primary)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 170)
+            }
+        }
+    }
+
+    private func metricCard(title: String, value: String, sub: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text(sub)
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(9)
+        .background(color.opacity(0.08))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(color.opacity(0.18), lineWidth: 0.7)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+}

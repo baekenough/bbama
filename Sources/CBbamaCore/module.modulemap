@@ -1,0 +1,4 @@
+module CBbamaCore {
+    header "../../core/include/bbama_core.h"
+    export *
+}

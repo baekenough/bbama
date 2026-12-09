@@ -1,0 +1,394 @@
+pub mod documents;
+pub mod graph;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+use crate::models::{CoreStats, FailedDocumentDto};
+
+#[derive(Debug, Error)]
+pub enum DbError {
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("invalid input: {0}")]
+    Invalid(String),
+}
+
+pub type DbResult<T> = Result<T, DbError>;
+
+pub struct Database {
+    pub conn: Connection,
+    pub path: PathBuf,
+}
+
+impl Database {
+    pub fn open(path: impl AsRef<Path>) -> DbResult<Self> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let conn = Connection::open(&path)?;
+        let db = Self { conn, path };
+        db.configure_and_migrate()?;
+        Ok(db)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> DbResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        let db = Self {
+            conn,
+            path: PathBuf::from(":memory:"),
+        };
+        db.configure_and_migrate()?;
+        Ok(db)
+    }
+
+    fn configure_and_migrate(&self) -> DbResult<()> {
+        self.conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA foreign_keys = ON;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA busy_timeout = 5000;
+
+            CREATE TABLE IF NOT EXISTS documents (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                path            TEXT NOT NULL UNIQUE,
+                filename        TEXT NOT NULL,
+                folder_path     TEXT NOT NULL,
+                ext             TEXT NOT NULL,
+                file_size       INTEGER NOT NULL,
+                mtime           REAL NOT NULL,
+                content_hash    TEXT NOT NULL,
+                title           TEXT,
+                toc_text        TEXT,
+                preview_text    TEXT,
+                has_tables      INTEGER NOT NULL DEFAULT 0,
+                parse_status    TEXT NOT NULL DEFAULT 'ok',
+                parse_error     TEXT,
+                open_count      INTEGER NOT NULL DEFAULT 0,
+                last_opened_at  REAL,
+                indexed_at      REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_documents_folder ON documents(folder_path);
+            CREATE INDEX IF NOT EXISTS idx_documents_ext ON documents(ext);
+            CREATE INDEX IF NOT EXISTS idx_documents_mtime ON documents(mtime DESC);
+            CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(parse_status);
+
+            CREATE TABLE IF NOT EXISTS sections (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                doc_id          INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                seq             INTEGER NOT NULL,
+                heading_path    TEXT NOT NULL DEFAULT '',
+                content         TEXT NOT NULL,
+                has_table       INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sections_doc ON sections(doc_id, seq);
+
+            CREATE TABLE IF NOT EXISTS memory_cards (
+                doc_id            INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+                content_hash      TEXT NOT NULL,
+                one_line_summary  TEXT NOT NULL,
+                colloquial_tags   TEXT NOT NULL,
+                doc_type          TEXT NOT NULL DEFAULT '',
+                period_hint       TEXT NOT NULL DEFAULT '',
+                provider          TEXT NOT NULL,
+                generated_at      REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS graph_nodes (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind            TEXT NOT NULL,
+                name            TEXT NOT NULL,
+                UNIQUE(kind, name)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_graph_nodes_name ON graph_nodes(name);
+
+            CREATE TABLE IF NOT EXISTS graph_edges (
+                doc_id          INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                node_id         INTEGER NOT NULL REFERENCES graph_nodes(id) ON DELETE CASCADE,
+                relation        TEXT NOT NULL,
+                weight          REAL NOT NULL DEFAULT 1.0,
+                PRIMARY KEY (doc_id, node_id, relation)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_graph_edges_node ON graph_edges(node_id);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
+                doc_id UNINDEXED,
+                filename,
+                folder_path,
+                toc_text,
+                one_line_summary,
+                colloquial_tags,
+                entities_text,
+                body_text,
+                tokenize = 'trigram'
+            );
+
+            CREATE TABLE IF NOT EXISTS app_meta (
+                key             TEXT PRIMARY KEY,
+                value           TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ai_search_cache (
+                cache_key       TEXT PRIMARY KEY,
+                norm_query      TEXT NOT NULL,
+                provider        TEXT NOT NULL,
+                model           TEXT NOT NULL,
+                catalog_version INTEGER NOT NULL,
+                response_json   TEXT NOT NULL,
+                hit_count       INTEGER NOT NULL DEFAULT 0,
+                created_at      REAL NOT NULL,
+                last_hit_at     REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_ai_cache_last_hit ON ai_search_cache(last_hit_at ASC);
+
+            CREATE TABLE IF NOT EXISTS card_hash_cache (
+                content_hash      TEXT PRIMARY KEY,
+                one_line_summary  TEXT NOT NULL,
+                colloquial_tags   TEXT NOT NULL,
+                doc_type          TEXT NOT NULL DEFAULT '',
+                period_hint       TEXT NOT NULL DEFAULT '',
+                entities_json     TEXT NOT NULL DEFAULT '[]',
+                provider          TEXT NOT NULL,
+                updated_at        REAL NOT NULL
+            );
+            ",
+        )?;
+
+        self.conn.execute(
+            "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('catalog_version', '1')",
+            [],
+        )?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('hash_card_reuses', '0')",
+            [],
+        )?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('ai_cache_total_hits', '0')",
+            [],
+        )?;
+        self.migrate_nfd_to_nfc_if_needed()?;
+        Ok(())
+    }
+
+    fn migrate_nfd_to_nfc_if_needed(&self) -> DbResult<()> {
+        if self.get_meta_i64("nfc_migrated_v1", 0)? >= 1 {
+            return Ok(());
+        }
+        let rows: Vec<(i64, String, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, filename, folder_path FROM documents")?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let mut changed_ids = Vec::new();
+        for (id, fname, fpath) in rows {
+            let nf = crate::search::hangul::normalize_hangul_nfc(&fname);
+            let np = crate::search::hangul::normalize_hangul_nfc(&fpath);
+            if nf != fname || np != fpath {
+                self.conn.execute(
+                    "UPDATE documents SET filename = ?1, folder_path = ?2 WHERE id = ?3",
+                    params![nf, np, id],
+                )?;
+                changed_ids.push((id, np));
+            }
+        }
+
+        if !changed_ids.is_empty() {
+            let tx = self.conn.unchecked_transaction()?;
+            for (id, folder_path) in &changed_ids {
+                graph::link_folder_nodes(&tx, *id, folder_path)?;
+                documents::rebuild_fts_for_doc(&tx, *id)?;
+            }
+            tx.commit()?;
+            self.bump_catalog_version()?;
+        }
+
+        self.conn.execute(
+            "INSERT INTO app_meta (key, value) VALUES ('nfc_migrated_v1', '1')
+             ON CONFLICT(key) DO UPDATE SET value = '1'",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_meta_i64(&self, key: &str, default_val: i64) -> DbResult<i64> {
+        let val: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(val
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(default_val))
+    }
+
+    pub fn bump_meta_i64(&self, key: &str, delta: i64) -> DbResult<i64> {
+        let next = self.get_meta_i64(key, 0)? + delta;
+        self.conn.execute(
+            "INSERT INTO app_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, next.to_string()],
+        )?;
+        Ok(next)
+    }
+
+    pub fn catalog_version(&self) -> DbResult<i64> {
+        self.get_meta_i64("catalog_version", 1)
+    }
+
+    pub fn bump_catalog_version(&self) -> DbResult<i64> {
+        self.bump_meta_i64("catalog_version", 1)
+    }
+
+    pub fn reset_index(&mut self) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute_batch(
+            "
+            DELETE FROM docs_fts;
+            DELETE FROM graph_edges;
+            DELETE FROM graph_nodes;
+            DELETE FROM memory_cards;
+            DELETE FROM sections;
+            DELETE FROM documents;
+            DELETE FROM ai_search_cache;
+            ",
+        )?;
+        tx.commit()?;
+        self.bump_catalog_version()?;
+        Ok(())
+    }
+
+    pub fn get_stats(&self) -> DbResult<CoreStats> {
+        let total_documents: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM documents", [], |r| r.get(0))?;
+        let ok_documents: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM documents WHERE parse_status = 'ok'",
+            [],
+            |r| r.get(0),
+        )?;
+        let failed_documents: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM documents WHERE parse_status = 'failed'",
+            [],
+            |r| r.get(0),
+        )?;
+        let memory_card_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM memory_cards mc
+             JOIN documents d ON d.id = mc.doc_id
+             WHERE d.parse_status = 'ok' AND d.content_hash = mc.content_hash",
+            [],
+            |r| r.get(0),
+        )?;
+        let pending_card_count = (ok_documents - memory_card_count).max(0);
+        let graph_node_count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM graph_nodes", [], |r| r.get(0))?;
+        let graph_edge_count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM graph_edges", [], |r| r.get(0))?;
+        let ai_cache_entries: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM ai_search_cache", [], |r| r.get(0))?;
+        let catalog_version = self.catalog_version()?;
+        let ai_cache_total_hits = self.get_meta_i64("ai_cache_total_hits", 0)?;
+        let hash_card_reuses = self.get_meta_i64("hash_card_reuses", 0)?;
+        let db_size_bytes = std::fs::metadata(&self.path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+
+        Ok(CoreStats {
+            total_documents,
+            ok_documents,
+            failed_documents,
+            memory_card_count,
+            pending_card_count,
+            graph_node_count,
+            graph_edge_count,
+            catalog_version,
+            ai_cache_entries,
+            ai_cache_total_hits,
+            hash_card_reuses,
+            db_size_bytes,
+        })
+    }
+
+    pub fn get_failed_documents(&self, limit: i32) -> DbResult<Vec<FailedDocumentDto>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, filename, folder_path, COALESCE(parse_error, 'Unknown error'), indexed_at
+             FROM documents
+             WHERE parse_status = 'failed'
+             ORDER BY indexed_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.max(1)], |row| {
+            Ok(FailedDocumentDto {
+                path: row.get(0)?,
+                filename: row.get(1)?,
+                folder_path: row.get(2)?,
+                error: row.get(3)?,
+                indexed_at: row.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+}
+
+pub fn now_unix() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+pub fn format_unix_date(ts: f64) -> String {
+    // Convert Unix seconds to YYYY-MM-DD (UTC+9 KST approximation or UTC civil date)
+    let secs = (ts as i64) + 9 * 3600;
+    let days = secs.div_euclid(86_400);
+    civil_from_days(days)
+}
+
+/// Howard Hinnant's algorithm for civil date from days since 1970-01-01.
+pub fn civil_from_days(z: i64) -> String {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02}", y, m, d)
+}

@@ -1,0 +1,458 @@
+import AppKit
+import Combine
+import Foundation
+
+enum LauncherRow: Identifiable {
+    case aiTrigger(query: String, providerLabel: String)
+    case aiDocument(RankedAIDocument)
+    case instant(InstantItemDTO)
+
+    var id: String {
+        switch self {
+        case .aiTrigger: return "ai-trigger"
+        case .aiDocument(let doc): return doc.id
+        case .instant(let item): return item.id
+        }
+    }
+
+    var filePath: String? {
+        switch self {
+        case .aiTrigger: return nil
+        case .aiDocument(let doc): return doc.path
+        case .instant(let item):
+            switch item {
+            case .calculator: return nil
+            case .app(_, _, let path, _, _): return path
+            case .document(_, let path, _, _, _, _, _, _, _): return path
+            }
+        }
+    }
+
+    var documentId: Int64? {
+        switch self {
+        case .aiDocument(let doc): return doc.docId
+        case .instant(.document(let docId, _, _, _, _, _, _, _, _)): return docId
+        default: return nil
+        }
+    }
+}
+
+struct ActivityLogEntry: Identifiable {
+    let id = UUID()
+    let timestamp: Date
+    let message: String
+    let isError: Bool
+}
+
+@MainActor
+final class AppState: ObservableObject {
+    let settingsStore: SettingsStore
+    let appScanner: AppBundleScanner
+    let core: CoreBridge?
+    let indexer: IndexingCoordinator?
+    let cardBuilder: MemoryCardBuilder?
+    let searchOrchestrator: SearchOrchestrator?
+
+    // Launcher UI State
+    @Published var query: String = ""
+    @Published var focusNonce: Int = 0
+    @Published var rows: [LauncherRow] = []
+    @Published var selectedIndex: Int = 0
+    @Published var isAISearching: Bool = false
+    @Published var aiStatusText: String? = nil
+    @Published var aiErrorText: String? = nil
+    @Published var instantElapsedMs: Double = 0
+
+    // Menu Bar & Diagnostics State
+    @Published var stats: CoreStatsDTO = .empty
+    @Published var indexerStatus: String = "준비 중…"
+    @Published var failedDocuments: [FailedDocumentDTO] = []
+    @Published var logs: [ActivityLogEntry] = []
+    @Published var isBuildingCards: Bool = false
+    @Published var isScanning: Bool = false
+
+    var onRequestHideLauncher: (() -> Void)?
+    var onHotkeyChanged: ((HotkeyPreset) -> Void)?
+
+    private var instantTask: Task<Void, Never>?
+    private var aiSearchTask: Task<Void, Never>?
+    private var cancellables = Set<AnyCancellable>()
+    private var lastAIRankedDocs: [RankedAIDocument] = []
+    private var lastAIQuery: String = ""
+    private var inFlightAIQuery: String = ""
+    private var lastInstantItems: [InstantItemDTO] = []
+
+    init() {
+        let store = SettingsStore()
+        self.settingsStore = store
+        self.appScanner = AppBundleScanner()
+
+        do {
+            let bridge = try CoreBridge(dbPath: SettingsStore.dbPath)
+            self.core = bridge
+            self.indexer = IndexingCoordinator(core: bridge)
+            self.cardBuilder = MemoryCardBuilder(core: bridge)
+            self.searchOrchestrator = SearchOrchestrator(core: bridge)
+            self.indexerStatus = "유휴 상태"
+            addLog("SQLite 코어 초기화 완료 (\(SettingsStore.dbPath))")
+        } catch {
+            self.core = nil
+            self.indexer = nil
+            self.cardBuilder = nil
+            self.searchOrchestrator = nil
+            self.indexerStatus = "DB 오류"
+            addLog("코어 초기화 실패: \(error.localizedDescription)", isError: true)
+        }
+
+        store.$settings
+            .map(\.hotkeyPreset)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] preset in
+                self?.onHotkeyChanged?(preset)
+            }
+            .store(in: &cancellables)
+    }
+
+    func bootstrap() {
+        Task { [weak self] in
+            guard let self else { return }
+            await self.refreshStats()
+            await self.performInstantSearch(for: "")
+            if let indexer = self.indexer {
+                await indexer.setCallbacks(
+                    onStatusChange: { [weak self] status in
+                        Task { @MainActor in self?.indexerStatus = status }
+                    },
+                    onStatsChanged: { [weak self] in
+                        Task { @MainActor in await self?.refreshStats() }
+                    }
+                )
+                await indexer.startWatching { [weak self] in
+                    await MainActor.run { self?.settingsStore.settings ?? BbamaSettings() }
+                }
+            }
+            // Run an initial low-priority incremental scan on startup
+            await self.triggerFullScan()
+        }
+    }
+
+    func addLog(_ message: String, isError: Bool = false) {
+        logs.insert(ActivityLogEntry(timestamp: Date(), message: message, isError: isError), at: 0)
+        if logs.count > 100 {
+            logs.removeLast(logs.count - 100)
+        }
+    }
+
+    func refreshStats() async {
+        guard let core else { return }
+        if let s = try? await core.getStats() {
+            self.stats = s
+        }
+        if let failed = try? await core.getFailedDocuments(limit: 50) {
+            self.failedDocuments = failed
+        }
+    }
+
+    func onLauncherOpened() {
+        appScanner.refresh()
+        query = ""
+        focusNonce += 1
+        aiErrorText = nil
+        aiStatusText = nil
+        lastAIRankedDocs = []
+        lastAIQuery = ""
+        inFlightAIQuery = ""
+        lastInstantItems = []
+        cancelAISearch()
+        Task {
+            await performInstantSearch(for: "")
+        }
+    }
+
+    func onQueryChanged(_ newQuery: String) {
+        if query != newQuery {
+            query = newQuery
+        }
+        aiErrorText = nil
+        let trimmed = newQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Do not cancel an in-flight AI search if Korean IME just committed the exact same query!
+        if trimmed != lastAIQuery && trimmed != inFlightAIQuery {
+            lastAIRankedDocs = []
+            aiStatusText = nil
+            cancelAISearch()
+        }
+
+        // Immediately rebuild rows with current query so UI never shows stale text
+        rebuildRows(for: trimmed, instantItems: lastInstantItems, suggestAI: true)
+
+        instantTask?.cancel()
+        instantTask = Task { [weak self] in
+            guard let self else { return }
+            await self.performInstantSearch(for: newQuery)
+        }
+    }
+
+    private func performInstantSearch(for text: String) async {
+        guard let orch = searchOrchestrator else { return }
+        let targetTrimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let res = try await orch.instantSearch(query: text, apps: appScanner.apps, limit: 12)
+            let currentTrimmed = self.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !Task.isCancelled, currentTrimmed == targetTrimmed else { return }
+            self.instantElapsedMs = res.elapsed_ms
+            self.lastInstantItems = res.items
+            rebuildRows(for: currentTrimmed, instantItems: res.items, suggestAI: res.suggest_ai)
+        } catch {
+            addLog("즉시 검색 오류: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func rebuildRows(for trimmed: String, instantItems: [InstantItemDTO], suggestAI: Bool) {
+        var nextRows: [LauncherRow] = []
+
+        if !lastAIRankedDocs.isEmpty && trimmed == lastAIQuery {
+            nextRows.append(contentsOf: lastAIRankedDocs.map { .aiDocument($0) })
+        }
+
+        let aiDocIds = Set(lastAIRankedDocs.map(\.docId))
+        let instantRows: [LauncherRow] = instantItems.compactMap { item in
+            if case .document(let docId, _, _, _, _, _, _, _, _) = item, aiDocIds.contains(docId) {
+                return nil
+            }
+            return .instant(item)
+        }
+
+        if !trimmed.isEmpty && lastAIRankedDocs.isEmpty {
+            let trigger = LauncherRow.aiTrigger(
+                query: trimmed,
+                providerLabel: settingsStore.settings.provider.shortName
+            )
+            if instantRows.isEmpty && trimmed.count >= 2 {
+                nextRows.append(trigger)
+            } else {
+                nextRows.append(contentsOf: instantRows)
+                if suggestAI || trimmed.count >= 3 {
+                    nextRows.append(trigger)
+                }
+            }
+        } else {
+            nextRows.append(contentsOf: instantRows)
+        }
+
+        self.rows = nextRows
+        if selectedIndex >= nextRows.count {
+            selectedIndex = 0
+        }
+    }
+
+    func triggerAISearch(bypassCache: Bool = false) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let orch = searchOrchestrator else { return }
+
+        cancelAISearch()
+        inFlightAIQuery = trimmed
+        isAISearching = true
+        aiErrorText = nil
+        aiStatusText = bypassCache
+            ? "\(settingsStore.settings.provider.shortName) 강제 재검색 중…"
+            : "\(settingsStore.settings.provider.shortName)로 내 문서 찾는 중…"
+        let settings = settingsStore.settings
+
+        aiSearchTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let outcome = try await orch.naturalSearch(
+                    query: trimmed,
+                    settings: settings,
+                    bypassCache: bypassCache
+                )
+                guard !Task.isCancelled else { return }
+
+                self.isAISearching = false
+                self.inFlightAIQuery = ""
+                self.lastAIQuery = trimmed
+                self.lastAIRankedDocs = outcome.documents
+
+                let secStr = outcome.fromCache
+                    ? String(format: "캐시 히트 %.1fms", outcome.elapsedMs)
+                    : String(format: "%@ %.1f초 (%d건 검토)", settings.provider.shortName, outcome.elapsedMs / 1000.0, outcome.candidateCount)
+                self.aiStatusText = outcome.documents.isEmpty
+                    ? "일치하는 문서를 찾지 못했습니다 (\(secStr))"
+                    : secStr
+
+                self.addLog("AI 검색 '\(trimmed)' → \(outcome.documents.count)건 (\(secStr))")
+
+                // Immediately place AI results at the very top of rows without waiting on another instant search!
+                self.rebuildRows(for: trimmed, instantItems: self.lastInstantItems, suggestAI: false)
+                self.selectedIndex = 0
+                await self.refreshStats()
+            } catch is CancellationError {
+                self.isAISearching = false
+                self.inFlightAIQuery = ""
+            } catch AIProviderError.cancelled {
+                self.isAISearching = false
+                self.inFlightAIQuery = ""
+            } catch {
+                self.isAISearching = false
+                self.inFlightAIQuery = ""
+                self.aiStatusText = nil
+                self.aiErrorText = error.localizedDescription
+                self.addLog("AI 검색 실패: \(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func cancelAISearch() {
+        aiSearchTask?.cancel()
+        aiSearchTask = nil
+        isAISearching = false
+        inFlightAIQuery = ""
+    }
+
+    // MARK: - Keyboard Navigation & Actions
+
+    func moveSelection(_ delta: Int) {
+        guard !rows.isEmpty else { return }
+        selectedIndex = (selectedIndex + delta + rows.count) % rows.count
+    }
+
+    func activateSelected(revealInFinder: Bool = false) {
+        guard rows.indices.contains(selectedIndex) else {
+            // If no rows at all, try AI search directly
+            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                triggerAISearch(bypassCache: false)
+            }
+            return
+        }
+        let row = rows[selectedIndex]
+        switch row {
+        case .aiTrigger:
+            triggerAISearch(bypassCache: false)
+
+        case .aiDocument(let doc):
+            openFile(path: doc.path, docId: doc.docId, revealInFinder: revealInFinder)
+
+        case .instant(let item):
+            switch item {
+            case .calculator(_, let result, _):
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(result, forType: .string)
+                aiStatusText = "계산 결과 '\(result)' 복사됨"
+                onRequestHideLauncher?()
+
+            case .app(_, _, let path, _, _):
+                appScanner.recordLaunch(path: path)
+                let url = URL(fileURLWithPath: path)
+                if revealInFinder {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } else {
+                    NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                }
+                onRequestHideLauncher?()
+
+            case .document(let docId, let path, _, _, _, _, _, _, _):
+                openFile(path: path, docId: docId, revealInFinder: revealInFinder)
+            }
+        }
+    }
+
+    func quickLookSelected() {
+        guard rows.indices.contains(selectedIndex), let path = rows[selectedIndex].filePath else { return }
+        QuickLookController.shared.togglePreview(for: path)
+    }
+
+    func copySelectedPath() {
+        guard rows.indices.contains(selectedIndex), let path = rows[selectedIndex].filePath else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
+        aiStatusText = "경로 복사됨"
+    }
+
+    private func openFile(path: String, docId: Int64?, revealInFinder: Bool) {
+        let url = URL(fileURLWithPath: path)
+        if revealInFinder {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+        if let docId, let core {
+            Task { try? await core.recordOpen(docId: docId) }
+        }
+        onRequestHideLauncher?()
+    }
+
+    // MARK: - Indexing & Maintenance
+
+    func triggerFullScan() async {
+        guard let indexer, !isScanning else { return }
+        isScanning = true
+        defer { isScanning = false }
+        let msg = await indexer.runFullScan(settings: settingsStore.settings)
+        addLog(msg)
+        await refreshStats()
+        if settingsStore.settings.autoBuildCards && stats.pending_card_count > 0 {
+            await triggerBuildMemoryCards()
+        }
+    }
+
+    func triggerBuildMemoryCards() async {
+        guard let cardBuilder, !isBuildingCards else { return }
+        isBuildingCards = true
+        defer { isBuildingCards = false }
+        let msg = await cardBuilder.buildAllPending(
+            settings: settingsStore.settings,
+            onProgress: { [weak self] status in
+                Task { @MainActor in self?.indexerStatus = status }
+            },
+            onBatchSaved: { [weak self] in
+                Task { @MainActor in await self?.refreshStats() }
+            }
+        )
+        addLog(msg)
+        await refreshStats()
+    }
+
+    func cancelBuildMemoryCards() {
+        Task { await cardBuilder?.requestCancel() }
+    }
+
+    func clearAICache() async {
+        guard let core else { return }
+        try? await core.clearAICache()
+        addLog("로컬 AI 검색 캐시를 비웠습니다.")
+        await refreshStats()
+    }
+
+    func resetIndex() async {
+        guard let core else { return }
+        try? await core.resetIndex()
+        addLog("인덱스를 초기화했습니다.")
+        await refreshStats()
+    }
+
+    func testAIConnection() async -> Result<String, Error> {
+        let settings = settingsStore.settings
+        let provider = AIProviderFactory.make(from: settings)
+        let model = settings.activeSearchModel.isEmpty ? nil : settings.activeSearchModel
+        let started = ContinuousClock.now
+        do {
+            let res: AIPingResponse = try await provider.completeJSON(
+                systemPrompt: "Respond strictly with JSON matching the schema.",
+                userPrompt: "Return ok=true and message='connected'.",
+                jsonSchema: AIPromptLibrary.pingSchema,
+                model: model,
+                timeout: 25
+            )
+            let dur = started.duration(to: .now)
+            let sec = Double(dur.components.seconds) + Double(dur.components.attoseconds) / 1e18
+            let msg = "\(settings.provider.displayName) 연결 성공 (\(String(format: "%.1f", sec))초 · \(res.message))"
+            addLog(msg)
+            return .success(msg)
+        } catch {
+            addLog("AI 연결 테스트 실패: \(error.localizedDescription)", isError: true)
+            return .failure(error)
+        }
+    }
+}

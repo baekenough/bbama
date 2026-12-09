@@ -1,0 +1,156 @@
+use std::collections::HashSet;
+use std::path::Path;
+
+use crate::models::ScanConfig;
+
+pub const DEFAULT_EXCLUDED_DIR_NAMES: &[&str] = &[
+    "Library",
+    "Google Drive",
+    "Dropbox",
+    "OneDrive",
+    "Applications",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+    "node_modules",
+    "build",
+    "dist",
+    "target",
+    "DerivedData",
+    "Pods",
+    "venv",
+    "site-packages",
+    "__pycache__",
+    "vendor",
+    "Trash",
+    "Caches",
+    "cache",
+    "temp",
+    "tmp",
+    "sessions",
+    "testdata",
+    "fixtures",
+    "coverage",
+    "htmlcov",
+    "logs",
+    "bower_components",
+];
+
+pub const NATIVE_EXTENSIONS: &[&str] = &["md", "txt", "csv"];
+
+pub const KORDOC_EXTENSIONS: &[&str] = &[
+    "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "rtf",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileParserKind {
+    Native,
+    Kordoc,
+}
+
+pub struct PathFilter {
+    excluded_dir_names: HashSet<String>,
+    extra_excluded_prefixes: Vec<String>,
+    allowed_exts: HashSet<String>,
+    pub max_file_size_bytes: u64,
+}
+
+impl PathFilter {
+    pub fn from_config(config: &ScanConfig) -> Self {
+        let excluded_dir_names: HashSet<String> = DEFAULT_EXCLUDED_DIR_NAMES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        let extra_excluded_prefixes: Vec<String> = config
+            .extra_excluded_dirs
+            .iter()
+            .map(|s| s.trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let allowed_exts: HashSet<String> = if config.allowed_extensions.is_empty() {
+            NATIVE_EXTENSIONS
+                .iter()
+                .chain(KORDOC_EXTENSIONS.iter())
+                .map(|s| s.to_string())
+                .collect()
+        } else {
+            config
+                .allowed_extensions
+                .iter()
+                .map(|s| s.trim_start_matches('.').to_lowercase())
+                .collect()
+        };
+
+        Self {
+            excluded_dir_names,
+            extra_excluded_prefixes,
+            allowed_exts,
+            max_file_size_bytes: config.max_file_size_bytes,
+        }
+    }
+
+    pub fn should_descend_dir(&self, path: &Path, is_root: bool) -> bool {
+        if is_root {
+            return true;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            return false;
+        };
+        if name.starts_with('.') {
+            return false;
+        }
+        if self.excluded_dir_names.contains(name) {
+            return false;
+        }
+        // Skip Go module cache (~/go/pkg) and similar language package caches
+        let path_str = path.to_string_lossy();
+        if path_str.ends_with("/go/pkg") || path_str.contains("/go/pkg/") {
+            return false;
+        }
+        // Skip macOS package bundles (.app, .xcodeproj, .framework, .photoslibrary, etc.)
+        if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+            let lower = ext.to_lowercase();
+            if matches!(
+                lower.as_str(),
+                "app"
+                    | "xcodeproj"
+                    | "xcworkspace"
+                    | "framework"
+                    | "bundle"
+                    | "photoslibrary"
+                    | "musiclibrary"
+                    | "tvlibrary"
+                    | "pkg"
+                    | "dmg"
+                    | "sparsebundle"
+            ) {
+                return false;
+            }
+        }
+        for prefix in &self.extra_excluded_prefixes {
+            if path_str == *prefix || path_str.starts_with(&format!("{}/", prefix)) {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn classify_file(&self, path: &Path) -> Option<FileParserKind> {
+        let name = path.file_name()?.to_str()?;
+        if name.starts_with('.') || name.starts_with("~$") {
+            return None;
+        }
+        let ext = path.extension()?.to_str()?.to_lowercase();
+        if !self.allowed_exts.contains(&ext) {
+            return None;
+        }
+        if NATIVE_EXTENSIONS.contains(&ext.as_str()) {
+            Some(FileParserKind::Native)
+        } else {
+            Some(FileParserKind::Kordoc)
+        }
+    }
+}

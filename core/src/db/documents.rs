@@ -1,0 +1,503 @@
+use rusqlite::{OptionalExtension, Transaction, params};
+use std::path::Path;
+
+use crate::db::{Database, DbResult, format_unix_date, graph, now_unix};
+use crate::models::{
+    DocumentSummaryDto, EntityInput, ParseFailureInput, ParsedDocInput, PendingCardDoc,
+    SaveMemoryCardsRequest, UpsertResult,
+};
+use crate::scanner::walker::hash_file_blake3;
+use crate::search::hangul::normalize_hangul_nfc;
+
+impl Database {
+    pub fn upsert_parsed_document(&mut self, input: &ParsedDocInput) -> DbResult<UpsertResult> {
+        let path = Path::new(&input.path);
+        let meta = std::fs::metadata(path)?;
+        let file_size = meta.len() as i64;
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64())
+            .unwrap_or_else(now_unix);
+        let content_hash = hash_file_blake3(path)?;
+
+        let filename = normalize_hangul_nfc(
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown"),
+        );
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let folder_path =
+            normalize_hangul_nfc(&relative_folder_path(path, Path::new(&input.home_path)));
+        let toc_text = normalize_hangul_nfc(&input.toc.join(" > "));
+        let preview_text = normalize_hangul_nfc(&truncate_chars(&input.preview, 800));
+        let title = input.title.as_deref().map(normalize_hangul_nfc);
+        let now = now_unix();
+
+        let tx = self.conn.transaction()?;
+
+        tx.execute(
+            "INSERT INTO documents (
+                path, filename, folder_path, ext, file_size, mtime, content_hash,
+                title, toc_text, preview_text, has_tables, parse_status, parse_error, indexed_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'ok', NULL, ?12)
+            ON CONFLICT(path) DO UPDATE SET
+                filename = excluded.filename,
+                folder_path = excluded.folder_path,
+                ext = excluded.ext,
+                file_size = excluded.file_size,
+                mtime = excluded.mtime,
+                content_hash = excluded.content_hash,
+                title = excluded.title,
+                toc_text = excluded.toc_text,
+                preview_text = excluded.preview_text,
+                has_tables = excluded.has_tables,
+                parse_status = 'ok',
+                parse_error = NULL,
+                indexed_at = excluded.indexed_at",
+            params![
+                input.path,
+                filename,
+                folder_path,
+                ext,
+                file_size,
+                mtime,
+                content_hash,
+                title,
+                toc_text,
+                preview_text,
+                if input.has_tables { 1 } else { 0 },
+                now,
+            ],
+        )?;
+
+        let doc_id: i64 = tx.query_row(
+            "SELECT id FROM documents WHERE path = ?1",
+            params![input.path],
+            |row| row.get(0),
+        )?;
+
+        tx.execute("DELETE FROM sections WHERE doc_id = ?1", params![doc_id])?;
+        for (idx, sec) in input.sections.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO sections (doc_id, seq, heading_path, content, has_table)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    doc_id,
+                    idx as i64,
+                    normalize_hangul_nfc(&sec.heading_path),
+                    normalize_hangul_nfc(&sec.content),
+                    if sec.has_table { 1 } else { 0 },
+                ],
+            )?;
+        }
+
+        graph::link_folder_nodes(&tx, doc_id, &folder_path)?;
+
+        // Check if a cached memory card exists for this exact BLAKE3 content hash!
+        let card_reused = try_restore_card_from_hash_cache(&tx, doc_id, &content_hash, now)?;
+
+        rebuild_fts_for_doc(&tx, doc_id)?;
+        tx.commit()?;
+
+        self.bump_catalog_version()?;
+        if card_reused {
+            self.bump_meta_i64("hash_card_reuses", 1)?;
+        }
+
+        Ok(UpsertResult {
+            doc_id,
+            card_reused_from_hash: card_reused,
+        })
+    }
+
+    pub fn mark_parse_failed(&mut self, input: &ParseFailureInput) -> DbResult<()> {
+        let path = Path::new(&input.path);
+        let (file_size, mtime) = std::fs::metadata(path)
+            .map(|m| {
+                let mt = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or_else(now_unix);
+                (m.len() as i64, mt)
+            })
+            .unwrap_or((0, now_unix()));
+
+        let filename = normalize_hangul_nfc(
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown"),
+        );
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let folder_path =
+            normalize_hangul_nfc(&relative_folder_path(path, Path::new(&input.home_path)));
+        let now = now_unix();
+
+        self.conn.execute(
+            "INSERT INTO documents (
+                path, filename, folder_path, ext, file_size, mtime, content_hash,
+                parse_status, parse_error, indexed_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', 'failed', ?7, ?8)
+            ON CONFLICT(path) DO UPDATE SET
+                file_size = excluded.file_size,
+                mtime = excluded.mtime,
+                parse_status = 'failed',
+                parse_error = excluded.parse_error,
+                indexed_at = excluded.indexed_at",
+            params![
+                input.path,
+                filename,
+                folder_path,
+                ext,
+                file_size,
+                mtime,
+                truncate_chars(&input.error, 400),
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_document(&mut self, path: &str) -> DbResult<bool> {
+        let doc_id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM documents WHERE path = ?1",
+                params![path],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if let Some(id) = doc_id {
+            let tx = self.conn.transaction()?;
+            tx.execute("DELETE FROM docs_fts WHERE doc_id = ?1", params![id])?;
+            tx.execute("DELETE FROM documents WHERE id = ?1", params![id])?;
+            tx.commit()?;
+            self.bump_catalog_version()?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn get_pending_card_batch(&self, limit: i32) -> DbResult<Vec<PendingCardDoc>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT d.id, d.filename, d.folder_path, d.ext, d.mtime,
+                    COALESCE(d.toc_text, ''), COALESCE(d.preview_text, ''), d.content_hash
+             FROM documents d
+             LEFT JOIN memory_cards mc ON mc.doc_id = d.id
+             WHERE d.parse_status = 'ok'
+               AND (mc.doc_id IS NULL OR mc.content_hash != d.content_hash)
+             ORDER BY d.mtime DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.max(1)], |row| {
+            let mtime: f64 = row.get(4)?;
+            Ok(PendingCardDoc {
+                doc_id: row.get(0)?,
+                filename: row.get(1)?,
+                folder_path: row.get(2)?,
+                ext: row.get(3)?,
+                mtime_date: format_unix_date(mtime),
+                toc_text: row.get(5)?,
+                preview_text: row.get(6)?,
+                content_hash: row.get(7)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn save_memory_cards(&mut self, req: &SaveMemoryCardsRequest) -> DbResult<usize> {
+        let now = now_unix();
+        let tx = self.conn.transaction()?;
+        let mut saved = 0usize;
+
+        for card in &req.cards {
+            let hash: Option<String> = tx
+                .query_row(
+                    "SELECT content_hash FROM documents WHERE id = ?1",
+                    params![card.doc_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            let Some(content_hash) = hash else {
+                continue;
+            };
+
+            let tags_joined = card
+                .colloquial_tags
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            tx.execute(
+                "INSERT INTO memory_cards (
+                    doc_id, content_hash, one_line_summary, colloquial_tags,
+                    doc_type, period_hint, provider, generated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                ON CONFLICT(doc_id) DO UPDATE SET
+                    content_hash = excluded.content_hash,
+                    one_line_summary = excluded.one_line_summary,
+                    colloquial_tags = excluded.colloquial_tags,
+                    doc_type = excluded.doc_type,
+                    period_hint = excluded.period_hint,
+                    provider = excluded.provider,
+                    generated_at = excluded.generated_at",
+                params![
+                    card.doc_id,
+                    content_hash,
+                    card.one_line_summary.trim(),
+                    tags_joined,
+                    card.doc_type.trim(),
+                    card.period_hint.trim(),
+                    req.provider,
+                    now,
+                ],
+            )?;
+
+            let entities_json = serde_json::to_string(&card.entities)?;
+            tx.execute(
+                "INSERT INTO card_hash_cache (
+                    content_hash, one_line_summary, colloquial_tags,
+                    doc_type, period_hint, entities_json, provider, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                ON CONFLICT(content_hash) DO UPDATE SET
+                    one_line_summary = excluded.one_line_summary,
+                    colloquial_tags = excluded.colloquial_tags,
+                    doc_type = excluded.doc_type,
+                    period_hint = excluded.period_hint,
+                    entities_json = excluded.entities_json,
+                    provider = excluded.provider,
+                    updated_at = excluded.updated_at",
+                params![
+                    content_hash,
+                    card.one_line_summary.trim(),
+                    tags_joined,
+                    card.doc_type.trim(),
+                    card.period_hint.trim(),
+                    entities_json,
+                    req.provider,
+                    now,
+                ],
+            )?;
+
+            graph::replace_entity_nodes(&tx, card.doc_id, &card.entities)?;
+            rebuild_fts_for_doc(&tx, card.doc_id)?;
+            saved += 1;
+        }
+
+        tx.commit()?;
+        if saved > 0 {
+            self.bump_catalog_version()?;
+        }
+        Ok(saved)
+    }
+
+    pub fn record_open(&self, doc_id: i64) -> DbResult<()> {
+        let now = now_unix();
+        self.conn.execute(
+            "UPDATE documents SET open_count = open_count + 1, last_opened_at = ?1 WHERE id = ?2",
+            params![now, doc_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_documents_by_ids(&self, ids: &[i64]) -> DbResult<Vec<DocumentSummaryDto>> {
+        let mut out = Vec::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT d.id, d.path, d.filename, d.folder_path, d.ext, d.mtime,
+                    mc.one_line_summary, d.toc_text
+             FROM documents d
+             LEFT JOIN memory_cards mc ON mc.doc_id = d.id
+             WHERE d.id = ?1",
+        )?;
+        for id in ids {
+            if let Some(doc) = stmt
+                .query_row(params![id], |row| {
+                    Ok(DocumentSummaryDto {
+                        doc_id: row.get(0)?,
+                        path: row.get(1)?,
+                        filename: row.get(2)?,
+                        folder_path: row.get(3)?,
+                        ext: row.get(4)?,
+                        mtime: row.get(5)?,
+                        one_line_summary: row.get(6)?,
+                        toc_text: row.get(7)?,
+                    })
+                })
+                .optional()?
+            {
+                out.push(doc);
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn try_restore_card_from_hash_cache(
+    tx: &Transaction<'_>,
+    doc_id: i64,
+    content_hash: &str,
+    now: f64,
+) -> DbResult<bool> {
+    // Already up-to-date?
+    let existing_hash: Option<String> = tx
+        .query_row(
+            "SELECT content_hash FROM memory_cards WHERE doc_id = ?1",
+            params![doc_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if existing_hash.as_deref() == Some(content_hash) {
+        return Ok(false);
+    }
+
+    let cached: Option<(String, String, String, String, String, String)> = tx
+        .query_row(
+            "SELECT one_line_summary, colloquial_tags, doc_type, period_hint, entities_json, provider
+             FROM card_hash_cache
+             WHERE content_hash = ?1",
+            params![content_hash],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+
+    let Some((summary, tags, doc_type, period_hint, entities_json, provider)) = cached else {
+        return Ok(false);
+    };
+
+    tx.execute(
+        "INSERT INTO memory_cards (
+            doc_id, content_hash, one_line_summary, colloquial_tags,
+            doc_type, period_hint, provider, generated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        ON CONFLICT(doc_id) DO UPDATE SET
+            content_hash = excluded.content_hash,
+            one_line_summary = excluded.one_line_summary,
+            colloquial_tags = excluded.colloquial_tags,
+            doc_type = excluded.doc_type,
+            period_hint = excluded.period_hint,
+            provider = excluded.provider,
+            generated_at = excluded.generated_at",
+        params![
+            doc_id,
+            content_hash,
+            summary,
+            tags,
+            doc_type,
+            period_hint,
+            provider,
+            now,
+        ],
+    )?;
+
+    if let Ok(entities) = serde_json::from_str::<Vec<EntityInput>>(&entities_json) {
+        graph::replace_entity_nodes(tx, doc_id, &entities)?;
+    }
+
+    Ok(true)
+}
+
+pub fn rebuild_fts_for_doc(tx: &Transaction<'_>, doc_id: i64) -> DbResult<()> {
+    tx.execute("DELETE FROM docs_fts WHERE doc_id = ?1", params![doc_id])?;
+
+    let row: Option<(String, String, String, String, String)> = tx
+        .query_row(
+            "SELECT d.filename, d.folder_path, COALESCE(d.toc_text, ''),
+                    COALESCE(mc.one_line_summary, ''), COALESCE(mc.colloquial_tags, '')
+             FROM documents d
+             LEFT JOIN memory_cards mc ON mc.doc_id = d.id
+             WHERE d.id = ?1 AND d.parse_status = 'ok'",
+            params![doc_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+
+    let Some((filename, folder_path, toc_text, summary, tags)) = row else {
+        return Ok(());
+    };
+
+    let entities_text = graph::entities_text_for_doc(tx, doc_id)?;
+
+    let mut sec_stmt = tx.prepare(
+        "SELECT heading_path, content FROM sections WHERE doc_id = ?1 ORDER BY seq ASC",
+    )?;
+    let mut body_parts = Vec::new();
+    let sec_rows = sec_stmt.query_map(params![doc_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    for sec in sec_rows {
+        let (heading, content) = sec?;
+        if !heading.is_empty() {
+            body_parts.push(heading);
+        }
+        if !content.is_empty() {
+            body_parts.push(content);
+        }
+    }
+    let body_text = truncate_chars(&body_parts.join("\n"), 30_000);
+
+    tx.execute(
+        "INSERT INTO docs_fts (
+            doc_id, filename, folder_path, toc_text,
+            one_line_summary, colloquial_tags, entities_text, body_text
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            doc_id,
+            filename,
+            folder_path,
+            toc_text,
+            summary,
+            tags,
+            entities_text,
+            body_text,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn relative_folder_path(file_path: &Path, home_path: &Path) -> String {
+    let parent = file_path.parent().unwrap_or(Path::new(""));
+    let rel = parent.strip_prefix(home_path).unwrap_or(parent);
+    let s = rel.to_string_lossy().trim_matches('/').to_string();
+    if s.is_empty() {
+        "~".to_string()
+    } else {
+        s
+    }
+}
+
+pub fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        s.chars().take(max_chars).collect()
+    }
+}

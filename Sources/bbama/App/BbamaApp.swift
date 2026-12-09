@@ -1,0 +1,244 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class AppCoordinator: NSObject, NSApplicationDelegate {
+    let state = AppState()
+    private let hotkeyManager = HotkeyManager()
+    private var launcherPanel: LauncherPanel?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Menu-bar utility only: no Dock icon
+        NSApp.setActivationPolicy(.accessory)
+
+        let panel = LauncherPanel(contentView: LauncherView(state: state))
+        panel.onClose = { [weak self] in
+            self?.state.cancelAISearch()
+        }
+        self.launcherPanel = panel
+
+        state.onRequestHideLauncher = { [weak self] in
+            self?.launcherPanel?.hidePanel()
+        }
+        state.onHotkeyChanged = { [weak self] preset in
+            self?.registerHotkey(preset)
+        }
+
+        registerHotkey(state.settingsStore.settings.hotkeyPreset)
+        state.bootstrap()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        KordocProcessRegistry.shared.terminateAll()
+    }
+
+    func registerHotkey(_ preset: HotkeyPreset) {
+        hotkeyManager.register(preset: preset) { [weak self] in
+            self?.toggleLauncher()
+        }
+    }
+
+    func toggleLauncher() {
+        guard let panel = launcherPanel else { return }
+        if panel.isVisible {
+            panel.hidePanel()
+        } else {
+            state.onLauncherOpened()
+            panel.showCentered()
+        }
+    }
+
+    func openLauncher() {
+        guard let panel = launcherPanel else { return }
+        state.onLauncherOpened()
+        panel.showCentered()
+    }
+}
+
+@main
+struct BbamaApp: App {
+    @NSApplicationDelegateAdaptor(AppCoordinator.self) private var coordinator
+
+    var body: some Scene {
+        MenuBarExtra {
+            MenuBarPopoverView(
+                state: coordinator.state,
+                settingsStore: coordinator.state.settingsStore,
+                onOpenLauncher: { coordinator.openLauncher() }
+            )
+        } label: {
+            Image(systemName: "text.magnifyingglass")
+                .accessibilityLabel("bbama")
+        }
+        .menuBarExtraStyle(.window)
+
+        Settings {
+            SettingsView(
+                state: coordinator.state,
+                settingsStore: coordinator.state.settingsStore
+            )
+        }
+    }
+}
+
+private struct MenuBarPopoverView: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var settingsStore: SettingsStore
+    @Environment(\.openSettings) private var openSettings
+    let onOpenLauncher: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // Header
+            HStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 32, height: 32)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("bbama")
+                        .font(.system(size: 14, weight: .bold))
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(state.isScanning || state.isBuildingCards ? Color.purple : Color.green)
+                            .frame(width: 6, height: 6)
+                        Text(state.indexerStatus)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer()
+
+                Text(settingsStore.settings.hotkeyPreset.shortLabel)
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+
+            // Primary CTA
+            Button {
+                onOpenLauncher()
+            } label: {
+                HStack {
+                    Image(systemName: "magnifyingglass")
+                    Text("런처 열기")
+                        .fontWeight(.semibold)
+                    Spacer()
+                    Text(settingsStore.settings.hotkeyPreset.shortLabel)
+                        .font(.caption2)
+                        .opacity(0.8)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .foregroundStyle(.white)
+                .background(
+                    LinearGradient(
+                        colors: [Color(red: 0.40, green: 0.26, blue: 0.86), Color(red: 0.24, green: 0.45, blue: 0.90)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+            // 3-Column Mini Stat Cards
+            HStack(spacing: 6) {
+                statTile(title: "문서", value: "\(state.stats.ok_documents)", accent: .blue)
+                statTile(title: "기억 카드", value: "\(state.stats.memory_card_count)", accent: .purple)
+                statTile(title: "캐시 절약", value: "\(state.stats.ai_cache_total_hits + state.stats.hash_card_reuses)", accent: .green)
+            }
+
+            Divider().opacity(0.4)
+
+            // AI Provider Switcher
+            HStack {
+                Label("AI 엔진", systemImage: "sparkles")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("", selection: $settingsStore.settings.provider) {
+                    ForEach(AIProviderKind.allCases) { kind in
+                        Text(kind.shortName).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 146)
+            }
+
+            // Maintenance actions
+            HStack(spacing: 8) {
+                Button {
+                    Task { await state.triggerFullScan() }
+                } label: {
+                    Label(state.isScanning ? "스캔 중…" : "재스캔", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity)
+                }
+                .disabled(state.isScanning)
+
+                Button {
+                    if state.isBuildingCards {
+                        state.cancelBuildMemoryCards()
+                    } else {
+                        Task { await state.triggerBuildMemoryCards() }
+                    }
+                } label: {
+                    Label(
+                        state.isBuildingCards ? "중단" : "카드 (\(state.stats.pending_card_count))",
+                        systemImage: state.isBuildingCards ? "stop.fill" : "wand.and.stars"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .disabled(!state.isBuildingCards && state.stats.pending_card_count == 0)
+            }
+            .controlSize(.small)
+
+            Divider().opacity(0.4)
+
+            HStack {
+                Button {
+                    NSApp.activate(ignoringOtherApps: true)
+                    openSettings()
+                } label: {
+                    Label("설정…", systemImage: "gearshape")
+                }
+                .buttonStyle(.borderless)
+
+                Spacer()
+
+                Button("종료") {
+                    NSApp.terminate(nil)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+            }
+            .font(.system(size: 12))
+        }
+        .padding(14)
+        .frame(width: 290)
+    }
+
+    private func statTile(title: String, value: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 14, weight: .bold, design: .rounded))
+                .foregroundStyle(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background(Color.primary.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}

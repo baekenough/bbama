@@ -1,0 +1,509 @@
+pub mod db;
+pub mod models;
+pub mod parser;
+pub mod scanner;
+pub mod search;
+
+use std::ffi::{CStr, CString, c_char};
+use std::path::Path;
+use std::sync::Mutex;
+
+use db::Database;
+use models::{
+    AiCacheStoreRequest, FfiResponse, InstantSearchRequest, ParseFailureInput, ParsedDocInput,
+    SaveMemoryCardsRequest, ScanConfig,
+};
+
+pub struct BbamaCore {
+    read_db: Mutex<Database>,
+    write_db: Mutex<Database>,
+}
+
+impl BbamaCore {
+    pub fn open(path: impl AsRef<Path>) -> db::DbResult<Self> {
+        let write_db = Database::open(&path)?;
+        let read_db = Database::open(&path)?;
+        Ok(Self {
+            read_db: Mutex::new(read_db),
+            write_db: Mutex::new(write_db),
+        })
+    }
+}
+
+fn cstr_to_str<'a>(ptr: *const c_char) -> Result<&'a str, String> {
+    if ptr.is_null() {
+        return Err("null pointer argument".to_string());
+    }
+    unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .map_err(|e| format!("invalid utf-8: {}", e))
+}
+
+fn to_c_json<T: serde::Serialize>(res: Result<T, String>) -> *mut c_char {
+    let payload = match res {
+        Ok(data) => serde_json::to_string(&FfiResponse::ok(data))
+            .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":"serialize error: {}"}}"#, e)),
+        Err(err) => serde_json::to_string(&FfiResponse::<serde_json::Value>::err(err))
+            .unwrap_or_else(|_| r#"{"ok":false,"error":"unknown error"}"#.to_string()),
+    };
+    CString::new(payload)
+        .unwrap_or_else(|_| CString::new(r#"{"ok":false,"error":"nul byte in json"}"#).unwrap())
+        .into_raw()
+}
+
+fn with_read_db<T, F>(core: *mut BbamaCore, f: F) -> *mut c_char
+where
+    T: serde::Serialize,
+    F: FnOnce(&Database) -> Result<T, String>,
+{
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if core.is_null() {
+            return Err("null BbamaCore handle".to_string());
+        }
+        let core_ref = unsafe { &*core };
+        let guard = core_ref
+            .read_db
+            .lock()
+            .map_err(|_| "read_db mutex poisoned".to_string())?;
+        f(&guard)
+    }));
+
+    match result {
+        Ok(inner) => to_c_json(inner),
+        Err(_) => to_c_json::<serde_json::Value>(Err("panic in bbama-core".to_string())),
+    }
+}
+
+fn with_write_db<T, F>(core: *mut BbamaCore, f: F) -> *mut c_char
+where
+    T: serde::Serialize,
+    F: FnOnce(&mut Database) -> Result<T, String>,
+{
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if core.is_null() {
+            return Err("null BbamaCore handle".to_string());
+        }
+        let core_ref = unsafe { &*core };
+        let mut guard = core_ref
+            .write_db
+            .lock()
+            .map_err(|_| "write_db mutex poisoned".to_string())?;
+        f(&mut guard)
+    }));
+
+    match result {
+        Ok(inner) => to_c_json(inner),
+        Err(_) => to_c_json::<serde_json::Value>(Err("panic in bbama-core".to_string())),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_open(db_path: *const c_char) -> *mut BbamaCore {
+    let res = std::panic::catch_unwind(|| {
+        let path_str = cstr_to_str(db_path).ok()?;
+        let core = BbamaCore::open(path_str).ok()?;
+        Some(Box::into_raw(Box::new(core)))
+    });
+    match res {
+        Ok(Some(ptr)) => ptr,
+        _ => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_close(core: *mut BbamaCore) {
+    if !core.is_null() {
+        let _ = std::panic::catch_unwind(|| unsafe {
+            drop(Box::from_raw(core));
+        });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_free_string(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        let _ = std::panic::catch_unwind(|| unsafe {
+            drop(CString::from_raw(ptr));
+        });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_scan_diff(
+    core: *mut BbamaCore,
+    root_path: *const c_char,
+    config_json: *const c_char,
+) -> *mut c_char {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if core.is_null() {
+            return Err("null BbamaCore handle".to_string());
+        }
+        let root = cstr_to_str(root_path)?;
+        let cfg: ScanConfig = if config_json.is_null() {
+            ScanConfig::default()
+        } else {
+            let s = cstr_to_str(config_json)?;
+            if s.trim().is_empty() {
+                ScanConfig::default()
+            } else {
+                serde_json::from_str(s).map_err(|e| e.to_string())?
+            }
+        };
+        let core_ref = unsafe { &*core };
+        // Hold read_db lock ONLY for <1ms to snapshot existing metadata, then walk filesystem completely lock-free!
+        let existing = {
+            let guard = core_ref
+                .read_db
+                .lock()
+                .map_err(|_| "read_db mutex poisoned".to_string())?;
+            scanner::walker::load_existing_metadata(&guard).map_err(|e| e.to_string())?
+        };
+        Ok(scanner::walker::scan_diff_lockfree(
+            &existing,
+            Path::new(root),
+            &cfg,
+        ))
+    }));
+    match result {
+        Ok(inner) => to_c_json(inner),
+        Err(_) => to_c_json::<serde_json::Value>(Err("panic in bbama_scan_diff".to_string())),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_index_native_file(
+    core: *mut BbamaCore,
+    file_path: *const c_char,
+    home_path: *const c_char,
+) -> *mut c_char {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if core.is_null() {
+            return Err("null BbamaCore handle".to_string());
+        }
+        let fpath = cstr_to_str(file_path)?;
+        let hpath = cstr_to_str(home_path)?;
+        // Parse file on disk BEFORE acquiring write_db lock
+        let parsed = parser::markdown::parse_native_file(Path::new(fpath), Path::new(hpath))
+            .map_err(|e| e.to_string())?;
+        let core_ref = unsafe { &*core };
+        let mut guard = core_ref
+            .write_db
+            .lock()
+            .map_err(|_| "write_db mutex poisoned".to_string())?;
+        guard
+            .upsert_parsed_document(&parsed)
+            .map_err(|e| e.to_string())
+    }));
+    match result {
+        Ok(inner) => to_c_json(inner),
+        Err(_) => to_c_json::<serde_json::Value>(Err("panic in bbama_index_native_file".to_string())),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_upsert_parsed_doc(
+    core: *mut BbamaCore,
+    parsed_doc_json: *const c_char,
+) -> *mut c_char {
+    with_write_db(core, |db| {
+        let s = cstr_to_str(parsed_doc_json)?;
+        let input: ParsedDocInput = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        db.upsert_parsed_document(&input).map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_mark_parse_failed(
+    core: *mut BbamaCore,
+    fail_json: *const c_char,
+) -> *mut c_char {
+    with_write_db(core, |db| {
+        let s = cstr_to_str(fail_json)?;
+        let input: ParseFailureInput = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        db.mark_parse_failed(&input).map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_delete_document(
+    core: *mut BbamaCore,
+    file_path: *const c_char,
+) -> *mut c_char {
+    with_write_db(core, |db| {
+        let p = cstr_to_str(file_path)?;
+        db.delete_document(p).map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_get_pending_card_batch(core: *mut BbamaCore, limit: i32) -> *mut c_char {
+    with_read_db(core, |db| {
+        db.get_pending_card_batch(limit).map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_save_memory_cards(
+    core: *mut BbamaCore,
+    cards_json: *const c_char,
+) -> *mut c_char {
+    with_write_db(core, |db| {
+        let s = cstr_to_str(cards_json)?;
+        let req: SaveMemoryCardsRequest = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        db.save_memory_cards(&req).map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_instant_search(
+    core: *mut BbamaCore,
+    req_json: *const c_char,
+) -> *mut c_char {
+    with_read_db(core, |db| {
+        let s = cstr_to_str(req_json)?;
+        let req: InstantSearchRequest = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        search::instant::instant_search(db, &req).map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_lookup_ai_cache(
+    core: *mut BbamaCore,
+    query: *const c_char,
+    provider: *const c_char,
+    model: *const c_char,
+) -> *mut c_char {
+    with_write_db(core, |db| {
+        let q = cstr_to_str(query)?;
+        let p = cstr_to_str(provider)?;
+        let m = cstr_to_str(model)?;
+        search::catalog::lookup_ai_cache(db, q, p, m).map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_store_ai_cache(
+    core: *mut BbamaCore,
+    entry_json: *const c_char,
+) -> *mut c_char {
+    with_write_db(core, |db| {
+        let s = cstr_to_str(entry_json)?;
+        let req: AiCacheStoreRequest = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        search::catalog::store_ai_cache(db, &req).map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_clear_ai_cache(core: *mut BbamaCore) -> *mut c_char {
+    with_write_db(core, |db| {
+        search::catalog::clear_ai_cache(db).map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_collect_ai_candidates(
+    core: *mut BbamaCore,
+    query: *const c_char,
+    max_candidates: i32,
+) -> *mut c_char {
+    with_read_db(core, |db| {
+        let q = cstr_to_str(query)?;
+        search::catalog::collect_ai_candidates(db, q, max_candidates.max(10) as usize)
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_get_documents_by_ids(
+    core: *mut BbamaCore,
+    ids_json: *const c_char,
+) -> *mut c_char {
+    with_read_db(core, |db| {
+        let s = cstr_to_str(ids_json)?;
+        let ids: Vec<i64> = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        db.get_documents_by_ids(&ids).map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_record_open(core: *mut BbamaCore, doc_id: i64) -> *mut c_char {
+    with_write_db(core, |db| {
+        db.record_open(doc_id).map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_get_stats(core: *mut BbamaCore) -> *mut c_char {
+    with_read_db(core, |db| db.get_stats().map_err(|e| e.to_string()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_get_failed_documents(core: *mut BbamaCore, limit: i32) -> *mut c_char {
+    with_read_db(core, |db| {
+        db.get_failed_documents(limit).map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_reset_index(core: *mut BbamaCore) -> *mut c_char {
+    with_write_db(core, |db| {
+        db.reset_index().map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        AiMatchEntry, AppEntryInput, EntityInput, InstantItem, MemoryCardInput,
+        SaveMemoryCardsRequest,
+    };
+    use std::fs;
+
+    #[test]
+    fn test_hangul_choseong_and_fuzzy() {
+        assert!(search::hangul::fuzzy_score("ㅋㅋㅇ", "카카오톡").is_some());
+        assert!(search::hangul::fuzzy_score("ㄱㅈㅅ", "2025_견적서_최종.hwpx").is_some());
+        assert!(search::hangul::fuzzy_score("saf", "Safari").is_some());
+        assert!(search::hangul::fuzzy_score("zzz", "카카오톡").is_none());
+        // macOS APFS NFD -> NFC normalization test
+        let nfd = "SHAI_CB_D0211_\u{1106}\u{1169}\u{1103}\u{1166}\u{11AF}\u{110C}\u{1165}\u{11BC}\u{110B}\u{1174}\u{1109}\u{1165}.hwp";
+        let nfc = search::hangul::normalize_hangul_nfc(nfd);
+        assert_eq!(nfc, "SHAI_CB_D0211_모델정의서.hwp");
+    }
+
+    #[test]
+    fn test_calculator() {
+        assert_eq!(
+            search::calculator::evaluate_expression("1200 * 12 + 500"),
+            Some("14,900".to_string())
+        );
+        assert_eq!(
+            search::calculator::evaluate_expression("(10 + 5) / 2"),
+            Some("7.5".to_string())
+        );
+        assert_eq!(search::calculator::evaluate_expression("2025"), None);
+    }
+
+    #[test]
+    fn test_full_pipeline_fts_graph_and_dual_cache() {
+        let tmp_dir = std::env::temp_dir().join(format!("bbama_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let docs_dir = tmp_dir.join("Documents/2025_사업/A사");
+        let ignored_dir = tmp_dir.join("Library/CloudStorage/GoogleDrive");
+        fs::create_dir_all(&docs_dir).unwrap();
+        fs::create_dir_all(&ignored_dir).unwrap();
+
+        let md_path = docs_dir.join("정보보호_실태점검_조치결과.md");
+        fs::write(
+            &md_path,
+            "# 정보보호 실태점검 조치결과\n\n## 1. 개요\nA사 김대리 협업 보안 점검 결과.\n\n## 2. 조치 표\n| 항목 | 결과 |\n| --- | --- |\n| 방화벽 | 완료 |\n",
+        )
+        .unwrap();
+        // Should be ignored because it's inside Library/CloudStorage
+        fs::write(ignored_dir.join("cloud_secret.md"), "# Should be ignored").unwrap();
+
+        let mut db = Database::open_in_memory().unwrap();
+
+        // 1. Scan diff excludes Library/CloudStorage
+        let diff = scanner::walker::scan_diff(&db, &tmp_dir, &ScanConfig::default()).unwrap();
+        assert_eq!(diff.native_files.len(), 1);
+        assert_eq!(diff.kordoc_files.len(), 0);
+
+        // 2. Native parse & upsert
+        let parsed = parser::markdown::parse_native_file(&md_path, &tmp_dir).unwrap();
+        let up = db.upsert_parsed_document(&parsed).unwrap();
+        assert!(!up.card_reused_from_hash);
+
+        // 3. Save AI memory card + entities
+        let saved = db
+            .save_memory_cards(&SaveMemoryCardsRequest {
+                provider: "claude".to_string(),
+                cards: vec![MemoryCardInput {
+                    doc_id: up.doc_id,
+                    one_line_summary: "작년 하반기 보안 감사 대응 및 방화벽 조치 결과".to_string(),
+                    colloquial_tags: vec!["보안감사".into(), "해킹대응".into(), "방화벽".into()],
+                    doc_type: "보고서".into(),
+                    period_hint: "2025-H2".into(),
+                    entities: vec![
+                        EntityInput {
+                            kind: "person".into(),
+                            name: "김대리".into(),
+                        },
+                        EntityInput {
+                            kind: "org".into(),
+                            name: "A사".into(),
+                        },
+                    ],
+                }],
+            })
+            .unwrap();
+        assert_eq!(saved, 1);
+
+        // 4. Instant search finds via colloquial tag ("보안감사") & Korean app choseong ("ㅋㅋㅇ")
+        let instant = search::instant::instant_search(
+            &db,
+            &InstantSearchRequest {
+                query: "보안감사".to_string(),
+                apps: vec![AppEntryInput {
+                    name: "KakaoTalk".into(),
+                    localized_name: Some("카카오톡".into()),
+                    path: "/Applications/KakaoTalk.app".into(),
+                    bundle_id: "com.kakao.KakaoTalkMac".into(),
+                    launch_count: 5,
+                }],
+                limit: 10,
+            },
+        )
+        .unwrap();
+        assert!(instant.items.iter().any(|it| matches!(
+            it,
+            InstantItem::Document { doc_id, .. } if *doc_id == up.doc_id
+        )));
+
+        // 5. AI candidate catalog is deterministic (Prompt Cache friendly!)
+        let cand1 = search::catalog::collect_ai_candidates(&db, "김대리 보안 감사 뭐더라", 50).unwrap();
+        let cand2 = search::catalog::collect_ai_candidates(&db, "방화벽 점검 파일", 50).unwrap();
+        assert_eq!(cand1.stable_catalog_text, cand2.stable_catalog_text);
+        assert!(cand1.graph_hint_doc_ids.contains(&up.doc_id));
+
+        // 6. Local AI search cache hit with normalized query ("뭐더라" stripped)
+        search::catalog::store_ai_cache(
+            &db,
+            &AiCacheStoreRequest {
+                query: "김대리 보안 감사 뭐더라?".into(),
+                provider: "claude".into(),
+                model: "haiku".into(),
+                matches: vec![AiMatchEntry {
+                    doc_id: up.doc_id,
+                    confidence: 0.96,
+                    reason: "A사 김대리 협업 보안 점검 조치 결과 문서".into(),
+                }],
+            },
+        )
+        .unwrap();
+        let hit = search::catalog::lookup_ai_cache(&db, "김대리 보안 감사 어디있지", "claude", "haiku")
+            .unwrap();
+        assert!(hit.hit);
+        assert_eq!(hit.matches[0].doc_id, up.doc_id);
+
+        // 7. File moved to another folder -> BLAKE3 hash cache reuses memory card without AI!
+        let moved_path = tmp_dir.join("Documents/이동된_문서.md");
+        fs::rename(&md_path, &moved_path).unwrap();
+        db.delete_document(&md_path.to_string_lossy()).unwrap();
+        let parsed_moved = parser::markdown::parse_native_file(&moved_path, &tmp_dir).unwrap();
+        let up2 = db.upsert_parsed_document(&parsed_moved).unwrap();
+        assert!(up2.card_reused_from_hash);
+
+        let stats = db.get_stats().unwrap();
+        assert_eq!(stats.hash_card_reuses, 1);
+        assert_eq!(stats.ai_cache_total_hits, 1);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+}

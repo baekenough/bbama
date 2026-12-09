@@ -1,0 +1,20 @@
+.build/
+dist/
+build/
+core/target/
+node_modules/
+workers/kordoc/node_modules/
+.DS_Store
+*.swp
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# AI coding-agent harness (not published)
+.claude/
+CLAUDE.md
+guides/
+.omcustom.lock.json
+.omcustomrc.json
+tests/

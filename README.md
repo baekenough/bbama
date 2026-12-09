@@ -1,0 +1,105 @@
+# bbama
+
+A lightweight, native macOS menu-bar launcher that replaces Spotlight for everyday tasks (app launching, calculator, instant file search) and can find documents from vague natural-language descriptions using the AI CLI you already have installed (`claude` or `codex`). It indexes Korean office formats (HWP/HWPX, PDF, DOCX, XLSX, PPTX) and uses no vector embeddings.
+
+> The UI and design documents are written in Korean.
+
+## Features
+
+- **Global hotkey launcher**: a floating panel opened with `⌥Space` (default) or `⌘Space` (selectable in Settings; disable Spotlight's own `⌘Space` shortcut first).
+- **App launcher** with fuzzy matching, including Korean initial-consonant (choseong) matching.
+- **Quick calculator** for arithmetic expressions.
+- **Instant local document search** over file names, folder paths, outlines, and body text, using SQLite FTS5 (trigram tokenizer).
+- **Document indexing** of the home directory with filesystem watching (FSEvents), BLAKE3 change detection, and exclusion rules for system, cloud, hidden, and build folders.
+  - `md`, `txt`, `csv` are parsed natively by the Rust core.
+  - `hwp`, `hwpx`, `pdf`, `docx`, `xlsx`, `pptx`, `rtf` are parsed on demand by a [kordoc](https://www.npmjs.com/package/kordoc) worker run with Bun.
+- **AI natural-language search** (`Tab` in the launcher; `⇧Tab` bypasses the cache): ranks candidates through the `claude` or `codex` CLI, with a local result cache.
+- **AI memory cards**: batch-generated one-line summaries, tags, and entities per document, stored in a lightweight SQLite-based graph.
+- **Quick Look** preview (`⌘Y`), **reveal in Finder** (`⌘Enter`), **copy path** (`⌘C`).
+- **Settings window** with four tabs (General, AI engine, Indexing, Status/cache) and launch-at-login via `SMAppService`.
+
+## Architecture
+
+```
+bbama.app (single native process)
+├── Swift 6 UI: menu bar, launcher NSPanel, settings, hotkey (Carbon), FSEvents, Quick Look
+├── Rust core (libbbama_core.a, statically linked, C ABI with JSON payloads)
+│     scanner + BLAKE3, markdown/txt/csv parser, Korean fuzzy matcher,
+│     calculator, SQLite (FTS5 + graph), search/catalog
+└── On-demand child processes (started when needed, then exit)
+      ├── bun workers/kordoc/kordoc-worker.mjs   (binary document parsing)
+      └── claude / codex CLI                     (natural-language search, memory cards)
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the FFI surface, SQLite schema, and AI adapter details, and [docs/PRD.md](docs/PRD.md) for the product spec (both in Korean).
+
+## Requirements
+
+- macOS 14 or later (`Package.swift` platform `.macOS(.v14)`; the build scripts set `MACOSX_DEPLOYMENT_TARGET=14.0`). The DMG script names its output `arm64`, so Apple Silicon is the intended target.
+- Swift toolchain supporting `swift-tools-version: 6.0` (Xcode with Swift 6).
+- Rust toolchain with `cargo` (the crate uses edition 2024).
+- [Bun](https://bun.sh) for the kordoc worker.
+- Python 3 (used by `build-app.sh` to write the `.icns` file) and `codesign` (ad-hoc signing).
+- Optional, for AI features: the `claude` (Claude Code) and/or `codex` CLI, already logged in. Default lookup paths are `/opt/homebrew/bin/{claude,codex,bun}`; paths can be changed in Settings.
+
+## Build and run
+
+```bash
+# Install the worker dependency (kordoc) - build-app.sh copies workers/kordoc
+# including node_modules into the app bundle
+( cd workers/kordoc && bun install )
+
+# Build the Rust core only (core/target/release/libbbama_core.a)
+./scripts/build-core.sh
+
+# Build the full app bundle -> dist/bbama.app
+./scripts/build-app.sh
+
+# Build a DMG installer -> dist/bbama-0.1.0-arm64.dmg
+./scripts/build-dmg.sh
+
+# Launch
+open dist/bbama.app
+```
+
+`build-app.sh` runs `cargo build --release`, `swift build -c release`, packages the bundle (with `LSUIElement`, so there is no Dock icon), and applies an ad-hoc code signature. `build-dmg.sh` calls `build-app.sh` first if `dist/bbama.app` does not exist.
+
+## Usage
+
+1. Launch the app; it lives in the menu bar.
+2. Press `⌥Space` (or your chosen hotkey) to open the launcher and start typing.
+3. Keys in the launcher:
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Open the file / launch the app |
+| `⌘Enter` | Reveal in Finder |
+| `⌘Y` | Quick Look preview |
+| `⌘C` | Copy path |
+| `Tab` | Run AI natural-language search |
+| `⇧Tab` | Run AI search, bypassing the cache |
+
+4. For AI features, pick `claude` or `codex` in Settings and make sure the CLI is installed and logged in. Full Disk Access may be needed for indexing the home folder.
+
+## Data location
+
+Settings (`settings.json`) and the index database (`index.db`) are stored under `~/Library/Application Support/bbama/`.
+
+## Project layout
+
+```
+bbama/
+├── Sources/
+│   ├── CBbamaCore/     # modulemap for the Rust C header
+│   └── bbama/          # Swift app: App, Bridge, Launcher, Indexing, Search, AI
+├── core/               # Rust crate bbama-core (staticlib): db, scanner, parser, search
+├── workers/kordoc/     # Bun worker that parses HWP/PDF/Office documents
+├── scripts/            # build-core.sh, build-app.sh, build-dmg.sh, icon/DMG helpers
+├── docs/               # PRD.md, ARCHITECTURE.md
+├── assets/             # app icon source
+└── Package.swift
+```
+
+## License
+
+License: not yet specified.

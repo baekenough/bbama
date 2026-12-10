@@ -10,7 +10,7 @@ A lightweight, native macOS menu-bar launcher that replaces Spotlight for everyd
 - **App launcher** with fuzzy matching, including Korean initial-consonant (choseong) matching.
 - **Quick calculator** for arithmetic expressions.
 - **Instant local document search** over file names, folder paths, outlines, and body text, using SQLite FTS5 (trigram tokenizer).
-- **Document indexing** of the home directory with filesystem watching (FSEvents), BLAKE3 change detection, and exclusion rules for system, cloud, hidden, and build folders.
+- **Document indexing** of the home directory with filesystem watching (FSEvents), BLAKE3 change detection, and exclusion rules for system, cloud, hidden, and build folders, plus an hourly incremental rescan as a safety net for changes the file watcher misses.
   - `md`, `txt`, `csv` are parsed natively by the Rust core.
   - `hwp`, `hwpx`, `pdf`, `docx`, `xlsx`, `pptx`, `rtf` are parsed on demand by a [kordoc](https://www.npmjs.com/package/kordoc) worker run with Bun.
 - **AI natural-language search** (`Tab` in the launcher; `⇧Tab` bypasses the cache): ranks candidates through the `claude` or `codex` CLI, with a local result cache.

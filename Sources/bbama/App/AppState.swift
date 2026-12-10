@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import os
 
 enum LauncherRow: Identifiable {
     case aiTrigger(query: String, providerLabel: String)
@@ -74,6 +75,9 @@ final class AppState: ObservableObject {
     var onRequestHideLauncher: (() -> Void)?
     var onHotkeyChanged: ((HotkeyPreset) -> Void)?
 
+    private static let log = Logger(subsystem: "com.sangyi.bbama", category: "indexing")
+
+    private var periodicRescanTask: Task<Void, Never>?
     private var instantTask: Task<Void, Never>?
     private var aiSearchTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
@@ -132,8 +136,44 @@ final class AppState: ObservableObject {
                     await MainActor.run { self?.settingsStore.settings ?? BbamaSettings() }
                 }
             }
+            // The periodic loop must not depend on the startup scan finishing (it can block on a privacy prompt); overlapping scans are prevented by the existing isScanning guard, and the loop logs a skip in that case.
+            self.startPeriodicRescan()
             // Run an initial low-priority incremental scan on startup
             await self.triggerFullScan()
+        }
+    }
+
+    /// Interval between periodic safety-net rescans. The
+    /// `periodicRescanIntervalSeconds` default is a hidden testing/tuning override.
+    private static func periodicRescanInterval() -> Duration {
+        let value = UserDefaults.standard.double(forKey: "periodicRescanIntervalSeconds")
+        if value > 0 {
+            return .seconds(max(10, value))
+        }
+        return .seconds(3600)
+    }
+
+    /// Safety net for FSEvents that can be dropped (sleep, MustScanSubDirs, ...).
+    /// Task.sleep(for:) uses ContinuousClock, which keeps counting during system
+    /// sleep, so an overdue scan runs right after wake.
+    private func startPeriodicRescan() {
+        periodicRescanTask?.cancel()
+        let interval = Self.periodicRescanInterval()
+        periodicRescanTask = Task { [weak self] in
+            let seconds = interval.components.seconds
+            Self.log.notice("periodic rescan every \(seconds, privacy: .public) s")
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                if Task.isCancelled { break }
+                guard let self else { break }
+                if self.isScanning {
+                    Self.log.notice("periodic rescan skipped: scan already running")
+                } else {
+                    Self.log.notice("periodic rescan: start")
+                    await self.triggerFullScan()
+                    Self.log.notice("periodic rescan: done")
+                }
+            }
         }
     }
 

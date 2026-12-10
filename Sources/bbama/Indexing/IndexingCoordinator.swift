@@ -7,6 +7,10 @@ actor IndexingCoordinator {
     private var isScanning = false
     private var pendingChangedPaths = Set<String>()
     private var debounceTask: Task<Void, Never>?
+    private var firstPendingAt: ContinuousClock.Instant?
+
+    private static let debounceInterval: Duration = .seconds(3)
+    private static let maxPendingWait: Duration = .seconds(15)
 
     private var onStatusChange: (@Sendable (String) -> Void)?
     private var onStatsChanged: (@Sendable () -> Void)?
@@ -54,18 +58,29 @@ actor IndexingCoordinator {
         let settings = await getSettings()
         let allowedExts = Set(settings.allowedExtensions.map { $0.lowercased() })
 
+        var addedEligible = false
         for p in paths {
             guard quickPathEligible(path: p, allowedExts: allowedExts, extraExcluded: settings.extraExcludedDirs) else {
                 continue
             }
             pendingChangedPaths.insert(p)
+            addedEligible = true
         }
 
-        guard !pendingChangedPaths.isEmpty else { return }
+        // Look at this callback, not the cumulative set: unrelated callbacks (e.g. ~/Library
+        // churn) would otherwise keep restarting the debounce and postpone the flush forever.
+        guard addedEligible else { return }
+
+        // Cap the total wait: under continuous churn of eligible files the debounce would
+        // otherwise restart forever, so flush at most maxPendingWait after the first pending path.
+        let now = ContinuousClock.now
+        if firstPendingAt == nil { firstPendingAt = now }
+        let deadline = firstPendingAt! + Self.maxPendingWait
+        let delay = min(Self.debounceInterval, max(.zero, deadline - now))
 
         debounceTask?.cancel()
         debounceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000) // 3s debounce
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             let latestSettings = await getSettings()
             await self.flushPendingChanges(settings: latestSettings)
@@ -89,6 +104,7 @@ actor IndexingCoordinator {
     private func flushPendingChanges(settings: BbamaSettings) async {
         let batch = Array(pendingChangedPaths)
         pendingChangedPaths.removeAll()
+        firstPendingAt = nil
         guard !batch.isEmpty else { return }
 
         let fm = FileManager.default

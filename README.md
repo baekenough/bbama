@@ -39,21 +39,31 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the FFI surface, SQLite sch
 - macOS 14 or later (`Package.swift` platform `.macOS(.v14)`; the build scripts set `MACOSX_DEPLOYMENT_TARGET=14.0`). The DMG script names its output `arm64`, so Apple Silicon is the intended target.
 - Swift toolchain supporting `swift-tools-version: 6.0` (Xcode with Swift 6).
 - Rust toolchain with `cargo` (the crate uses edition 2024).
-- [Bun](https://bun.sh) for the kordoc worker.
-- Python 3 (used by `build-app.sh` to write the `.icns` file) and `codesign` (ad-hoc signing).
-- Optional, for AI features: the `claude` (Claude Code) and/or `codex` CLI, already logged in. Default lookup paths are `/opt/homebrew/bin/{claude,codex,bun}`; paths can be changed in Settings.
+- Network access on the first build: `scripts/fetch-bun.sh` downloads the pinned [Bun](https://bun.sh) binary that is bundled into the app (end users do not need to install Bun).
+- Python 3 (used by `build-app.sh` to write the `.icns` file) and `codesign` (ad-hoc signing by default).
+- Optional, for AI features: the `claude` (Claude Code) and/or `codex` CLI, already logged in. Default lookup paths are `/opt/homebrew/bin/{claude,codex}`; paths can be changed in Settings.
 
 ## Install
 
 1. Download `bbama-<version>-arm64.dmg` from the [latest release](https://github.com/baekenough/bbama/releases/latest) (Apple Silicon, macOS 14+).
 2. Open the DMG and drag `bbama.app` into Applications.
-3. The app is ad-hoc signed and not notarized, so Gatekeeper blocks the first launch. Use either option:
+3. From 0.1.2 on, the app is signed with a Developer ID and notarized by Apple, so it opens normally after being dragged into Applications. macOS may show its usual one-time confirmation for an app downloaded from the internet. Releases 0.1.1 and earlier are ad-hoc signed and not notarized, so Gatekeeper blocks their first launch. For 0.1.1 and earlier only, use either option:
    - Right-click (Control-click) `bbama.app` in Applications, choose **Open**, then **Open** again.
    - Or remove the quarantine flag: `xattr -dr com.apple.quarantine /Applications/bbama.app`
    - On recent macOS the right-click route may not offer **Open**. In that case, try launching the app once, then go to System Settings → Privacy & Security and click **Open Anyway**.
-4. Install [Bun](https://bun.sh) (`brew install oven-sh/bun/bun` or `curl -fsSL https://bun.sh/install | bash`). It is required for indexing HWP/PDF/Office documents. If the configured path does not exist, the app searches `/opt/homebrew/bin`, `/usr/local/bin`, `~/.bun/bin`, `~/.local/bin`, and `/usr/bin`, in that order. You can change the path in Settings.
+4. No separate Bun install is needed. bbama bundles the official Bun binary (needed for indexing HWP/PDF/Office documents) at `bbama.app/Contents/MacOS/bun`. In Settings, an empty Bun path means "use the bundled Bun"; setting a path to another executable Bun overrides it. If neither works, the app falls back to searching `/opt/homebrew/bin`, `/usr/local/bin`, `~/.bun/bin`, `~/.local/bin`, and `/usr/bin`, in that order.
 5. Optional, for AI search: install the `claude` or `codex` CLI and log in.
-6. Optional: grant Full Disk Access (System Settings → Privacy & Security → Full Disk Access) if you want the home folder fully indexed.
+6. Optional: grant Full Disk Access (System Settings → Privacy & Security → Full Disk Access) if you want the home folder fully indexed. If Full Disk Access was granted to 0.1.1 or earlier, it may need to be granted again after moving to 0.1.2, because macOS ties the permission to the app's code signature and 0.1.2 is the first Developer ID signed release.
+
+### Troubleshooting: 0.1.1 will not open after a drag install
+
+0.1.1 bundled four files with Korean (non-ASCII) names. A Finder drag-copy rewrites such names to a different Unicode normalization form, which broke the app's code signature, so a 0.1.1 app installed by dragging it from the DMG may refuse to open. 0.1.2 removes those files, and the build fails if any non-ASCII path remains in the bundle. Copies made by `ditto` (which the in-app updater uses) were not affected.
+
+If you are affected, install 0.1.2 or later. Alternatively, move the broken copy to the Trash and reinstall 0.1.1 with `ditto`:
+
+```bash
+ditto "/Volumes/bbama 0.1.1/bbama.app" /Applications/bbama.app
+```
 
 ## Updating
 
@@ -70,9 +80,9 @@ The updater first shipped in 0.1.1. If you are on 0.1.0, which has no updater, i
 ## Build from source
 
 ```bash
-# Install the worker dependency (kordoc) - build-app.sh copies workers/kordoc
-# including node_modules into the app bundle
-( cd workers/kordoc && bun install )
+# Optional: fetch the pinned Bun (bundled into the app) ahead of time.
+# build-app.sh also does this automatically; the first build needs network access.
+./scripts/fetch-bun.sh
 
 # Build the Rust core only (core/target/release/libbbama_core.a)
 ./scripts/build-core.sh
@@ -88,7 +98,32 @@ The updater first shipped in 0.1.1. If you are on 0.1.0, which has no updater, i
 open dist/bbama.app
 ```
 
-`build-app.sh` runs `cargo build --release`, `swift build -c release`, packages the bundle (with `LSUIElement`, so there is no Dock icon), and applies an ad-hoc code signature. `build-dmg.sh` calls `build-app.sh` first if `dist/bbama.app` does not exist.
+`build-app.sh` runs `cargo build --release`, `swift build -c release`, packages the bundle (with `LSUIElement`, so there is no Dock icon), and code-signs it. It also runs `bun install --frozen-lockfile` in `workers/kordoc` automatically (using the fetched Bun) when `node_modules` is missing, so the manual `( cd workers/kordoc && bun install )` step is no longer required. Signing is done inside-out without `--deep`, ad-hoc by default; any signing or verification error fails the build, and bundles containing non-ASCII paths are refused. `build-dmg.sh` rebuilds the app when `dist/bbama.app` is missing or its version differs from `VERSION`, and verifies the app inside the finished DMG.
+
+### Bundled Bun
+
+`scripts/fetch-bun.sh` downloads the pinned Bun (version 1.4.5, since Bun 1.4 or later is needed to parse the worker's `bun.lock`, which uses lockfile version 2; `bun-darwin-aarch64.zip` from the official [oven-sh/bun](https://github.com/oven-sh/bun) GitHub release), checks its SHA-256 against the release's `SHASUMS256.txt`, checks Oven's code signature, and caches it in `build/cache/bun/<version>/`. The bundled binary keeps Oven's original code signature. Override the version with the `BUN_VERSION` environment variable.
+
+### Optional: Developer ID signing and notarization
+
+The scripts sign ad-hoc by default. Release DMGs starting with 0.1.2 are built with the Developer ID flow described in this section. To produce a Developer ID signed, notarized DMG you need:
+
+- A "Developer ID Application" certificate (Apple Developer Program membership). An "Apple Development" certificate is not enough.
+- A notarytool credential profile, set up once. If you omit `--password`, it prompts for an app-specific password:
+
+  ```bash
+  xcrun notarytool store-credentials <profile-name> --apple-id <apple-id> --team-id <team-id>
+  ```
+
+Then build:
+
+```bash
+BBAMA_SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" \
+BBAMA_NOTARY_PROFILE=<profile-name> \
+./scripts/build-dmg.sh
+```
+
+With an identity set, `build-app.sh` signs nested Mach-O files and the app with the hardened runtime and a secure timestamp (the bundled Bun keeps Oven's signature). When `BBAMA_NOTARY_PROFILE` is set, `build-dmg.sh` works in two stages. First it zips `dist/bbama.app` with `ditto -c -k --keepParent`, submits the zip with `notarytool submit --wait`, requires an Accepted result, and staples the ticket to `dist/bbama.app` (this step is skipped when the app already has a stapled ticket). A ticket stapled only to the DMG does not travel with an app dragged out of it, which is why the app is notarized and stapled first. Then it builds the DMG, signs it, submits it with `notarytool submit --wait`, requires an Accepted result, staples the DMG, and checks it with `spctl`. Its final verification step mounts the DMG and checks the app inside with `codesign --verify`, `stapler validate`, `spctl -a -t exec`, and `syspolicy_check distribution` (only where `syspolicy_check` exists). Setting `BBAMA_NOTARY_PROFILE` without a Developer ID identity is an error. Without these variables, nothing changes from the ad-hoc flow.
 
 ## Usage
 
@@ -120,11 +155,15 @@ bbama/
 │   └── bbama/          # Swift app: App, Bridge, Launcher, Indexing, Search, AI
 ├── core/               # Rust crate bbama-core (staticlib): db, scanner, parser, search
 ├── workers/kordoc/     # Bun worker that parses HWP/PDF/Office documents
-├── scripts/            # build-core.sh, build-app.sh, build-dmg.sh, icon/DMG helpers
+├── scripts/            # build-core.sh, build-app.sh, build-dmg.sh, fetch-bun.sh, icon/DMG helpers
 ├── docs/               # PRD.md, ARCHITECTURE.md
 ├── assets/             # app icon source
 └── Package.swift
 ```
+
+## Third-party software
+
+bbama bundles [Bun](https://github.com/oven-sh/bun), which is MIT licensed. See its [license](https://github.com/oven-sh/bun/blob/main/LICENSE.md).
 
 ## License
 

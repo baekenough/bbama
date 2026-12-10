@@ -18,7 +18,10 @@ enum KordocRunnerError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .binaryNotFound(let p): return "bun 실행 파일을 찾을 수 없습니다: \(p)"
+        case .binaryNotFound(let p):
+            return p.isEmpty
+                ? "bun 실행 파일을 찾을 수 없습니다 (앱에 포함된 Bun과 시스템 Bun 모두 없음)"
+                : "bun 실행 파일을 찾을 수 없습니다: \(p)"
         case .workerScriptNotFound(let p): return "kordoc-worker.mjs를 찾을 수 없습니다: \(p)"
         case .executionFailed(let code, let err): return "kordoc 워커 오류(exit \(code)): \(err)"
         }

@@ -152,7 +152,7 @@ actor IndexingCoordinator {
         // 1. Prioritize kordoc office documents (hwp/hwpx/pdf/docx/xlsx/pptx) FIRST in mtime-descending order!
         if !kordocFiles.isEmpty {
             let runner = KordocRunner(
-                bunPath: settings.bunPath,
+                bunPath: SettingsStore.resolveBunPath(settings.bunPath) ?? "",
                 workerScriptPath: settings.kordocWorkerPath
             )
 

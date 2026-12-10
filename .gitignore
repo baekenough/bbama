@@ -18,3 +18,6 @@ guides/
 .omcustom.lock.json
 .omcustomrc.json
 tests/
+
+# Local signing material (CSR, certificates); never commit
+secrets/

@@ -20,3 +20,9 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# macOS 27 dyld rejects proc-macro and build-script dylibs stripped by rustc's
+# LLVM objcopy (string table not 8-byte aligned), which surfaces as E0463.
+# build-override only affects build scripts and proc-macros, not the shipped staticlib.
+[profile.release.build-override]
+strip = false

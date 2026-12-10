@@ -1,15 +1,21 @@
 import AppKit
 import SwiftUI
 
+// In the macOS 27 SDK the State property wrapper is a macro whose plugin ships only with Xcode; an ObservableObject keeps CLT-only builds working.
+@MainActor
+final class SettingsViewUIState: ObservableObject {
+    @Published var launchAtLogin: Bool = false
+    @Published var connectionTestMessage: String? = nil
+    @Published var isTestingConnection: Bool = false
+    @Published var newExcludedDir: String = ""
+    @Published var showInstallConfirm: Bool = false
+}
+
 struct SettingsView: View {
+    @StateObject private var ui = SettingsViewUIState()
     @ObservedObject var state: AppState
     @ObservedObject var settingsStore: SettingsStore
 
-    @State private var launchAtLogin: Bool = false
-    @State private var connectionTestMessage: String? = nil
-    @State private var isTestingConnection: Bool = false
-    @State private var newExcludedDir: String = ""
-    @State private var showInstallConfirm: Bool = false
     @ObservedObject private var updater = UpdateManager.shared
 
     private let allExtensions = [
@@ -36,7 +42,7 @@ struct SettingsView: View {
         .padding(16)
         .frame(width: 560, height: 430)
         .onAppear {
-            launchAtLogin = settingsStore.isLaunchAtLoginEnabled
+            ui.launchAtLogin = settingsStore.isLaunchAtLoginEnabled
             Task { await state.refreshStats() }
         }
     }
@@ -69,13 +75,13 @@ struct SettingsView: View {
             }
 
             Section("시작 옵션") {
-                Toggle("로그인 시 bbama 자동 실행", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, enabled in
+                Toggle("로그인 시 bbama 자동 실행", isOn: $ui.launchAtLogin)
+                    .onChange(of: ui.launchAtLogin) { _, enabled in
                         do {
                             try settingsStore.setLaunchAtLogin(enabled)
                         } catch {
                             state.addLog("자동 실행 설정 실패: \(error.localizedDescription)", isError: true)
-                            launchAtLogin = settingsStore.isLaunchAtLoginEnabled
+                            ui.launchAtLogin = settingsStore.isLaunchAtLoginEnabled
                         }
                     }
 
@@ -119,26 +125,26 @@ struct SettingsView: View {
 
                 HStack {
                     Button {
-                        isTestingConnection = true
-                        connectionTestMessage = nil
+                        ui.isTestingConnection = true
+                        ui.connectionTestMessage = nil
                         Task {
                             let res = await state.testAIConnection()
-                            isTestingConnection = false
+                            ui.isTestingConnection = false
                             switch res {
-                            case .success(let msg): connectionTestMessage = "✅ \(msg)"
-                            case .failure(let err): connectionTestMessage = "❌ \(err.localizedDescription)"
+                            case .success(let msg): ui.connectionTestMessage = "✅ \(msg)"
+                            case .failure(let err): ui.connectionTestMessage = "❌ \(err.localizedDescription)"
                             }
                         }
                     } label: {
-                        if isTestingConnection {
+                        if ui.isTestingConnection {
                             ProgressView().controlSize(.small)
                         } else {
                             Text("연결 테스트")
                         }
                     }
-                    .disabled(isTestingConnection)
+                    .disabled(ui.isTestingConnection)
 
-                    if let msg = connectionTestMessage {
+                    if let msg = ui.connectionTestMessage {
                         Text(msg)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -167,15 +173,15 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
 
                 HStack {
-                    TextField("추가 제외 폴더 경로 (예: ~/Downloads/raw)", text: $newExcludedDir)
+                    TextField("추가 제외 폴더 경로 (예: ~/Downloads/raw)", text: $ui.newExcludedDir)
                     Button("추가") {
-                        let expanded = (newExcludedDir as NSString).expandingTildeInPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let expanded = (ui.newExcludedDir as NSString).expandingTildeInPath.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !expanded.isEmpty && !settingsStore.settings.extraExcludedDirs.contains(expanded) {
                             settingsStore.settings.extraExcludedDirs.append(expanded)
                         }
-                        newExcludedDir = ""
+                        ui.newExcludedDir = ""
                     }
-                    .disabled(newExcludedDir.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(ui.newExcludedDir.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
 
                 if !settingsStore.settings.extraExcludedDirs.isEmpty {
@@ -215,7 +221,7 @@ struct SettingsView: View {
                     }
                 }
 
-                TextField("bun 경로", text: $settingsStore.settings.bunPath)
+                TextField("bun 경로", text: $settingsStore.settings.bunPath, prompt: Text("비워 두면 앱에 포함된 Bun 사용"))
                 TextField("kordoc-worker.mjs 경로", text: $settingsStore.settings.kordocWorkerPath)
             }
         }
@@ -319,7 +325,7 @@ struct SettingsView: View {
 
                     HStack {
                         if updater.phase == .readyToInstall {
-                            Button("설치 후 재시작") { showInstallConfirm = true }
+                            Button("설치 후 재시작") { ui.showInstallConfirm = true }
                                 .buttonStyle(.borderedProminent)
                         } else {
                             Button("업데이트") {
@@ -344,11 +350,11 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .onChange(of: updater.phase) { _, phase in
-            if phase == .readyToInstall { showInstallConfirm = true }
+            if phase == .readyToInstall { ui.showInstallConfirm = true }
         }
         .confirmationDialog(
             "bbama를 v\(updater.latestRelease?.version ?? "")(으)로 업데이트할까요?",
-            isPresented: $showInstallConfirm,
+            isPresented: $ui.showInstallConfirm,
             titleVisibility: .visible
         ) {
             Button("설치 후 재시작") { updater.installAndRelaunch() }

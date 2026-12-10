@@ -61,7 +61,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var provider: AIProviderKind = .claude
     var claudeCLIPath: String = "/opt/homebrew/bin/claude"
     var codexCLIPath: String = "/opt/homebrew/bin/codex"
-    var bunPath: String = "/opt/homebrew/bin/bun"
+    /// Empty means "use the Bun bundled in the app" (falls back to a system Bun).
+    var bunPath: String = ""
     var kordocWorkerPath: String = ""
 
     var claudeSearchModel: String = "haiku"
@@ -136,12 +137,18 @@ final class SettingsStore: ObservableObject {
         if !FileManager.default.fileExists(atPath: loaded.codexCLIPath) {
             if let found = Self.findBinary("codex") { loaded.codexCLIPath = found }
         }
-        if !FileManager.default.fileExists(atPath: loaded.bunPath) {
-            if let found = Self.findBinary("bun") { loaded.bunPath = found }
+        // Empty bunPath = bundled Bun. Reset legacy default / stale / foreign-bundle paths.
+        let originalBunPath = loaded.bunPath
+        if loaded.bunPath == "/opt/homebrew/bin/bun"
+            || (!loaded.bunPath.isEmpty
+                && (!FileManager.default.isExecutableFile(atPath: loaded.bunPath)
+                    || Self.isForeignBundlePath(loaded.bunPath))) {
+            loaded.bunPath = ""
         }
+        let bunPathChanged = loaded.bunPath != originalBunPath
         self.settings = loaded
         // didSet does not fire inside init, so persist load-time corrections explicitly.
-        if workerPathChanged { save() }
+        if workerPathChanged || bunPathChanged { save() }
     }
 
     /// True when `path` lives in another .app bundle's Contents/Resources/workers/
@@ -153,6 +160,29 @@ final class SettingsStore: ObservableObject {
         guard FileManager.default.fileExists(atPath: own) else { return false }
         let ownPrefix = Bundle.main.bundlePath.hasSuffix("/") ? Bundle.main.bundlePath : Bundle.main.bundlePath + "/"
         return !path.hasPrefix(ownPrefix)
+    }
+
+    /// True when `path` lives inside an .app bundle other than the running one.
+    nonisolated private static func isForeignBundlePath(_ path: String) -> Bool {
+        guard path.contains(".app/") else { return false }
+        let bundle = Bundle.main.bundlePath
+        let ownPrefix = bundle.hasSuffix("/") ? bundle : bundle + "/"
+        return !path.hasPrefix(ownPrefix)
+    }
+
+    /// Resolves the Bun executable: valid configured path, then the bundled Bun, then a system Bun.
+    nonisolated static func resolveBunPath(_ configured: String) -> String? {
+        let fm = FileManager.default
+        if !configured.isEmpty,
+           fm.isExecutableFile(atPath: configured),
+           !isForeignBundlePath(configured) {
+            return configured
+        }
+        if let bundled = Bundle.main.url(forAuxiliaryExecutable: "bun")?.path,
+           fm.isExecutableFile(atPath: bundled) {
+            return bundled
+        }
+        return findBinary("bun")
     }
 
     private static func load(from url: URL) -> BbamaSettings? {
@@ -195,7 +225,7 @@ final class SettingsStore: ObservableObject {
         return "\(cwd)/workers/kordoc/kordoc-worker.mjs"
     }
 
-    static func findBinary(_ name: String) -> String? {
+    nonisolated static func findBinary(_ name: String) -> String? {
         let searchPaths = [
             "/opt/homebrew/bin/\(name)",
             "/usr/local/bin/\(name)",

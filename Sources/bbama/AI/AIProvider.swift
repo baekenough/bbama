@@ -5,9 +5,11 @@ enum AIProviderError: LocalizedError {
     case processFailed(Int32, String)
     case invalidJSON(String)
     case cancelled
+    case invalidGatewayURL(String)
 
     var errorDescription: String? {
         switch self {
+        case .invalidGatewayURL(let reason): return "게이트웨이 주소(Base URL)가 올바르지 않습니다: \(reason)"
         case .binaryNotFound(let p): return "AI CLI 바이너리를 찾을 수 없습니다: \(p)"
         case .processFailed(let code, let err): return "AI CLI 실행 실패(exit \(code)): \(err)"
         case .invalidJSON(let detail): return "AI 응답 JSON 파싱 실패: \(detail)"
@@ -44,10 +46,51 @@ enum AIProviderFactory {
     static func make(from settings: BbamaSettings) -> any AIProvider {
         switch settings.provider {
         case .claude:
-            return ClaudeCLIProvider(binaryPath: settings.claudeCLIPath)
+            return ClaudeCLIProvider(binaryPath: settings.claudeCLIPath, baseURL: settings.claudeBaseURL)
         case .codex:
-            return CodexCLIProvider(binaryPath: settings.codexCLIPath)
+            return CodexCLIProvider(binaryPath: settings.codexCLIPath, baseURL: settings.codexBaseURL)
         }
+    }
+}
+
+/// Validation for the optional per-provider gateway address (Base URL).
+/// The value ends up in a child-process environment variable (claude) or a `-c key="value"` TOML override (codex),
+/// so it is restricted to a plain printable-ASCII http(s) URL without credentials, quotes, or backslashes.
+enum AIGatewayURL {
+    /// Korean error message when `raw` is non-empty and invalid; nil when empty or valid.
+    static func validationError(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        for scalar in trimmed.unicodeScalars {
+            guard (0x21...0x7E).contains(scalar.value) else {
+                return "공백·한글·제어 문자 없이 영문 주소만 입력해 주세요."
+            }
+            if scalar == "\"" || scalar == "\\" || scalar == "`" {
+                return "따옴표나 역슬래시는 사용할 수 없습니다."
+            }
+        }
+        guard let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return "http:// 또는 https:// 로 시작하는 주소여야 합니다."
+        }
+        guard let host = comps.host, !host.isEmpty else {
+            return "호스트가 없는 주소입니다."
+        }
+        if comps.user != nil || comps.password != nil {
+            return "주소에 사용자 이름·비밀번호를 넣을 수 없습니다."
+        }
+        return nil
+    }
+
+    /// Trimmed URL when set and valid, nil when empty. Throws when non-empty but invalid so nothing is sent to a wrong endpoint.
+    static func resolved(_ raw: String) throws -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let reason = validationError(trimmed) {
+            throw AIProviderError.invalidGatewayURL(reason)
+        }
+        return trimmed
     }
 }
 
@@ -59,13 +102,17 @@ enum IsolatedAIWorkspace {
         return dir
     }
 
-    static func cleanEnvironment() -> [String: String] {
+    /// `overrides` is empty unless the user configured a gateway address; only those exact keys are added.
+    static func cleanEnvironment(overrides: [String: String] = [:]) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         let basePath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         if let existing = env["PATH"], !existing.isEmpty {
             env["PATH"] = "\(basePath):\(existing)"
         } else {
             env["PATH"] = basePath
+        }
+        for (key, value) in overrides {
+            env[key] = value
         }
         return env
     }
@@ -82,7 +129,8 @@ func runCancellableProcess(
     executablePath: String,
     arguments: [String],
     stdinText: String,
-    timeout: TimeInterval
+    timeout: TimeInterval,
+    environmentOverrides: [String: String] = [:]
 ) async throws -> ProcessRunResult {
     guard FileManager.default.isExecutableFile(atPath: executablePath) else {
         throw AIProviderError.binaryNotFound(executablePath)
@@ -92,7 +140,7 @@ func runCancellableProcess(
     process.executableURL = URL(fileURLWithPath: executablePath)
     process.arguments = arguments
     process.currentDirectoryURL = IsolatedAIWorkspace.ensureDirectory()
-    process.environment = IsolatedAIWorkspace.cleanEnvironment()
+    process.environment = IsolatedAIWorkspace.cleanEnvironment(overrides: environmentOverrides)
     process.qualityOfService = .userInitiated
 
     let stdinPipe = Pipe()

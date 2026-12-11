@@ -10,10 +10,11 @@ A lightweight, native macOS menu-bar launcher that replaces Spotlight for everyd
 - **App launcher** with fuzzy matching, including Korean initial-consonant (choseong) matching.
 - **Quick calculator** for arithmetic expressions.
 - **Instant local document search** over file names, folder paths, outlines, and body text, using SQLite FTS5 (trigram tokenizer).
+- **Extension filters**: add `.pdf` or `ext:pdf` to a query to restrict document results to that extension, or click a filter chip under the search field (see [Usage](#usage)).
 - **Document indexing** of the home directory with filesystem watching (FSEvents), BLAKE3 change detection, and exclusion rules for system, cloud, hidden, and build folders, plus an hourly incremental rescan as a safety net for changes the file watcher misses.
   - `md`, `txt`, `csv` are parsed natively by the Rust core.
   - `hwp`, `hwpx`, `pdf`, `docx`, `xlsx`, `pptx`, `rtf` are parsed on demand by a [kordoc](https://www.npmjs.com/package/kordoc) worker run with Bun.
-- **AI natural-language search** (`Tab` in the launcher; `⇧Tab` bypasses the cache): ranks candidates through the `claude` or `codex` CLI, with a local result cache.
+- **AI natural-language search** (`Tab` in the launcher; `⇧Tab` bypasses the cache): ranks candidates through the `claude` or `codex` CLI, with a local result cache. Optionally, a per-provider gateway base URL can be set in Settings (see [Usage](#usage)).
 - **AI memory cards**: batch-generated one-line summaries, tags, and entities per document, stored in a lightweight SQLite-based graph.
 - **Quick Look** preview (`⌘Y`), **reveal in Finder** (`⌘Enter`), **copy path** (`⌘C`).
 - **Settings window** with four tabs (General, AI engine, Indexing, Status/cache) and launch-at-login via `SMAppService`.
@@ -142,7 +143,17 @@ Dev builds share the release app's bundle identifier (`com.sangyi.bbama`). If yo
 | `Tab` | Run AI natural-language search |
 | `⇧Tab` | Run AI search, bypassing the cache |
 
-4. For AI features, pick `claude` or `codex` in Settings and make sure the CLI is installed and logged in.
+4. Extension filters: a whitespace-separated query word such as `.pdf` or `ext:pdf` (case-insensitive; 1-10 ASCII letters or digits, at least one letter) restricts document results to that extension. Several filters are OR-ed (`.hwp .hwpx 보고`). A query with only filters (for example `.pdf`) lists the most recently modified documents of those types. While a filter is present, apps and the calculator are not shown. Words such as `img.shields.io` or `a.pdf` are not filters.
+
+   Filter chips under the search field: PDF (`.pdf`), HWP (`.hwp .hwpx`), Word (`.docx .doc`), Excel (`.xlsx .xls`), PowerPoint (`.pptx .ppt`), Markdown (`.md`), Text (`.txt`). Clicking a chip adds or removes its filter words in the query; typing the words by hand also highlights the chip.
+5. For AI features, pick `claude` or `codex` in Settings and make sure the CLI is installed and logged in.
+6. Optional AI gateway: in Settings → **AI 엔진** (AI engine), each provider has a **게이트웨이 주소 (Base URL)** (gateway base URL) field. Leave it empty to use no gateway.
+   - Claude: the address is passed as the `ANTHROPIC_BASE_URL` environment variable (example: `http://127.0.0.1:3425`).
+   - Codex: the address is passed as `-c openai_base_url="…"` while `--ignore-user-config` stays on (example: `http://127.0.0.1:10100/v1`).
+   - The CLIs' own user settings (hooks, MCP servers, plugins) are still not loaded; only this address is passed.
+   - Document file names and excerpts used for AI search and memory cards are sent to that gateway, so enter only addresses you trust.
+   - Only http(s) URLs are accepted. Invalid input shows an inline error and the CLI is not run.
+   - AI search cache entries are kept separate per gateway.
 
 ## Data location
 

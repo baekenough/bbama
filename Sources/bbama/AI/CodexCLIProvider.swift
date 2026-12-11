@@ -4,6 +4,8 @@ import Foundation
 struct CodexCLIProvider: AIProvider {
     let kind: AIProviderKind = .codex
     let binaryPath: String
+    /// Optional gateway address (e.g. ocx). Empty keeps the previous arguments and environment unchanged.
+    var baseURL: String = ""
 
     func completeJSON<T: Decodable & Sendable>(
         systemPrompt: String,
@@ -23,22 +25,8 @@ struct CodexCLIProvider: AIProvider {
             try? FileManager.default.removeItem(at: outURL)
         }
 
-        var args = [
-            "exec",
-            "--ephemeral",
-            "--skip-git-repo-check",
-            "--ignore-user-config",
-            "--ignore-rules",
-            "--sandbox", "read-only",
-            "-c", "model_reasoning_effort=\"low\"",
-            "--output-schema", schemaURL.path,
-            "--output-last-message", outURL.path,
-            "--color", "never"
-        ]
-        if let model, !model.isEmpty {
-            args.append(contentsOf: ["--model", model])
-        }
-        args.append("-") // read prompt from stdin
+        let gateway = try AIGatewayURL.resolved(baseURL)
+        let args = Self.arguments(schemaPath: schemaURL.path, outputPath: outURL.path, model: model, gateway: gateway)
 
         // Keep static system prompt at the exact start for Codex Prefix Prompt Caching
         let combinedPrompt = """
@@ -66,5 +54,32 @@ struct CodexCLIProvider: AIProvider {
         }
 
         return try decodeEmbeddedJSON(res.stdout, as: T.self)
+    }
+
+    /// `--ignore-user-config` stays in place: the user's own codex config (MCP servers, hooks, notify) is never loaded.
+    /// With a gateway, only `openai_base_url` is added as a `-c` override (the URL is pre-validated: printable ASCII, no quotes or backslashes).
+    static func arguments(schemaPath: String, outputPath: String, model: String?, gateway: String?) -> [String] {
+        var args = [
+            "exec",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--sandbox", "read-only",
+            "-c", "model_reasoning_effort=\"low\""
+        ]
+        if let gateway {
+            args.append(contentsOf: ["-c", "openai_base_url=\"\(gateway)\""])
+        }
+        args.append(contentsOf: [
+            "--output-schema", schemaPath,
+            "--output-last-message", outputPath,
+            "--color", "never"
+        ])
+        if let model, !model.isEmpty {
+            args.append(contentsOf: ["--model", model])
+        }
+        args.append("-") // read prompt from stdin
+        return args
     }
 }

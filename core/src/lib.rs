@@ -263,7 +263,8 @@ pub extern "C" fn bbama_instant_search(
     with_read_db(core, |db| {
         let s = cstr_to_str(req_json)?;
         let req: InstantSearchRequest = serde_json::from_str(s).map_err(|e| e.to_string())?;
-        search::instant::instant_search(db, &req).map_err(|e| e.to_string())
+        let collapse = search::dedupe::collapse_requested(s);
+        search::dedupe::instant_search_collapsed(db, &req, collapse).map_err(|e| e.to_string())
     })
 }
 

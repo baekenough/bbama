@@ -88,6 +88,8 @@ struct AppEntryInputDTO: Codable, Sendable {
 struct InstantSearchRequestDTO: Codable, Sendable {
     let query: String
     let apps: [AppEntryInputDTO]
+    /// Collapse byte-identical copies into one row (other locations come back in `duplicates`).
+    var collapse_duplicates: Bool = DuplicateCollapsePreference.isEnabled
     let limit: Int
 }
 
@@ -163,6 +165,8 @@ enum InstantItemDTO: Decodable, Sendable, Identifiable {
 struct InstantSearchResponseDTO: Decodable, Sendable {
     let items: [InstantItemDTO]
     let suggest_ai: Bool
+    /// Shown doc id (as a JSON string key) -> other locations of the same file. Absent when none.
+    let duplicates: [String: [DuplicateCopyDTO]]?
     let elapsed_ms: Double
 }
 

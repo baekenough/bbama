@@ -75,6 +75,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var allowedExtensions: [String] = [
         "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv"
     ]
+    /// Show byte-identical copies (Downloads/Desktop, `name (1).ext`) as one search row with "외 N곳".
+    var collapseDuplicates: Bool = true
     var maxFileSizeMB: Int = 50
     var autoBuildCards: Bool = false
     var cardBatchSize: Int = 15
@@ -130,6 +132,7 @@ extension BbamaSettings {
         hotkeyPreset = (try? c.decodeIfPresent(HotkeyPreset.self, forKey: .hotkeyPreset)) ?? d.hotkeyPreset
         extraExcludedDirs = (try? c.decodeIfPresent([String].self, forKey: .extraExcludedDirs)) ?? d.extraExcludedDirs
         allowedExtensions = (try? c.decodeIfPresent([String].self, forKey: .allowedExtensions)) ?? d.allowedExtensions
+        collapseDuplicates = (try? c.decodeIfPresent(Bool.self, forKey: .collapseDuplicates)) ?? d.collapseDuplicates
         maxFileSizeMB = (try? c.decodeIfPresent(Int.self, forKey: .maxFileSizeMB)) ?? d.maxFileSizeMB
         autoBuildCards = (try? c.decodeIfPresent(Bool.self, forKey: .autoBuildCards)) ?? d.autoBuildCards
         cardBatchSize = (try? c.decodeIfPresent(Int.self, forKey: .cardBatchSize)) ?? d.cardBatchSize
@@ -139,7 +142,10 @@ extension BbamaSettings {
 @MainActor
 final class SettingsStore: ObservableObject {
     @Published var settings: BbamaSettings {
-        didSet { save() }
+        didSet {
+            save()
+            DuplicateCollapsePreference.set(settings.collapseDuplicates)
+        }
     }
 
     private let settingsURL: URL
@@ -174,6 +180,7 @@ final class SettingsStore: ObservableObject {
         }
         let bunPathChanged = loaded.bunPath != originalBunPath
         self.settings = loaded
+        DuplicateCollapsePreference.set(loaded.collapseDuplicates)
         // didSet does not fire inside init, so persist load-time corrections explicitly.
         if workerPathChanged || bunPathChanged { save() }
     }

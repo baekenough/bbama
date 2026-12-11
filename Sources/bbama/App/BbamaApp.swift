@@ -6,6 +6,7 @@ import SwiftUI
 final class AppCoordinator: NSObject, NSApplicationDelegate {
     let state = AppState()
     private let hotkeyManager = HotkeyManager()
+    private var hotkeyGate = HotkeyRegistrationGate()
     private var launcherPanel: LauncherPanel?
     private var accessibilityPollTimer: Timer?
 
@@ -23,11 +24,12 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
             self?.launcherPanel?.hidePanel()
         }
         state.onHotkeyChanged = { [weak self] shortcut in
-            self?.registerHotkey(shortcut)
+            guard let self, self.hotkeyGate.registersOnSettingsChange else { return }
+            self.registerHotkey(shortcut)
         }
         state.onHotkeyRecordingChanged = { [weak self] recording in
             guard let self else { return }
-            if recording {
+            if self.hotkeyGate.recordingChanged(recording) {
                 // Release the current hotkey so pressing it while recording reaches the recorder.
                 self.hotkeyManager.unregister()
             } else {
@@ -62,11 +64,13 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
                     self.registerHotkey(self.state.settingsStore.settings.activeHotkey)
                 }
             }
+        } else if status == HotkeyManager.conflictStatus {
+            // Only exclusive owners (e.g. Spotlight's ⌘Space) can be detected; see HotkeyConflictCheck.
+            let message = "\(shortcut.displayString)는 Spotlight 같은 다른 기능이 이미 독점하고 있어 런처가 열리지 않을 수 있습니다. 그쪽 단축키를 끄거나 다른 조합을 지정해 주세요."
+            state.hotkeyRegistrationError = message
+            state.addLog(message, isError: true)
         } else {
-            let reason = status == OSStatus(eventHotKeyExistsErr)
-                ? "다른 앱이 이미 사용 중인 조합입니다"
-                : "macOS 오류 \(status)"
-            let message = "\(shortcut.displayString) 단축키를 등록하지 못했습니다 (\(reason)). 다른 조합을 지정해 주세요."
+            let message = "\(shortcut.displayString) 단축키를 등록하지 못했습니다 (macOS 오류 \(status)). 다른 조합을 지정해 주세요."
             state.hotkeyRegistrationError = message
             state.addLog(message, isError: true)
         }

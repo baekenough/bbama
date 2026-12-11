@@ -88,8 +88,15 @@ struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
         if isDoubleTap, let symbol = Self.doubleTapSymbols[Int(keyCode)] {
             return symbol + symbol
         }
-        let key = Self.specialKeyLabels[Int(keyCode)] ?? (keyLabel.isEmpty ? "Key \(keyCode)" : keyLabel)
+        // Prefer a label derived from the key code, so a shortcut recorded with the Korean input source
+        // shows "⌘K" rather than "⌘ㅋ" (older settings may still hold such a label).
+        let key = Self.keyName(forKeyCode: keyCode) ?? (keyLabel.isEmpty ? "Key \(keyCode)" : keyLabel)
         return modifierSymbols + key
+    }
+
+    /// Same physical shortcut (key code, modifiers, double tap), ignoring the stored label.
+    func hasSameKeys(as other: HotkeyShortcut) -> Bool {
+        keyCode == other.keyCode && carbonModifiers == other.carbonModifiers && isDoubleTap == other.isDoubleTap
     }
 
     var isFunctionKey: Bool { Self.functionKeyCodes.contains(Int(keyCode)) }
@@ -140,16 +147,60 @@ struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
     }
 
     /// Builds a shortcut from a recorded key-down event.
+    /// The label comes from the key code (independent of the input source); the typed character is only a fallback.
     static func from(event: NSEvent) -> HotkeyShortcut {
         let keyCode = UInt32(event.keyCode)
         let raw = event.charactersIgnoringModifiers ?? ""
-        let label = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let label = keyName(forKeyCode: keyCode) ?? raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         return HotkeyShortcut(
             keyCode: keyCode,
             carbonModifiers: carbonModifiers(from: event.modifierFlags),
             keyLabel: label
         )
     }
+
+    /// Key name for a key code, independent of the current input source (Korean 2-set gives jamo otherwise):
+    /// special keys first, then the user's ASCII-capable layout (so AZERTY/Dvorak users still see their letters),
+    /// then a US ANSI table.
+    static func keyName(forKeyCode keyCode: UInt32) -> String? {
+        if let special = specialKeyLabels[Int(keyCode)] { return special }
+        if let ascii = asciiLayoutCharacter(forKeyCode: keyCode) { return ascii }
+        return usANSIKeyLabels[Int(keyCode)]
+    }
+
+    /// Character produced by `keyCode` (no modifiers) on the current ASCII-capable keyboard layout.
+    static func asciiLayoutCharacter(forKeyCode keyCode: UInt32) -> String? {
+        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let rawData = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(rawData).takeUnretainedValue() as Data
+        var deadKeyState: UInt32 = 0
+        var length = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        let status = data.withUnsafeBytes { buffer -> OSStatus in
+            guard let layout = buffer.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return -1 }
+            return UCKeyTranslate(
+                layout, UInt16(keyCode), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                OptionBits(kUCKeyTranslateNoDeadKeysBit), &deadKeyState, chars.count, &length, &chars
+            )
+        }
+        guard status == noErr, length > 0 else { return nil }
+        let text = String(utf16CodeUnits: chars, count: length).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.unicodeScalars.allSatisfy({ $0.isASCII && $0.value >= 0x21 }) else { return nil }
+        return text.uppercased()
+    }
+
+    static let usANSIKeyLabels: [Int: String] = [
+        kVK_ANSI_A: "A", kVK_ANSI_B: "B", kVK_ANSI_C: "C", kVK_ANSI_D: "D", kVK_ANSI_E: "E", kVK_ANSI_F: "F",
+        kVK_ANSI_G: "G", kVK_ANSI_H: "H", kVK_ANSI_I: "I", kVK_ANSI_J: "J", kVK_ANSI_K: "K", kVK_ANSI_L: "L",
+        kVK_ANSI_M: "M", kVK_ANSI_N: "N", kVK_ANSI_O: "O", kVK_ANSI_P: "P", kVK_ANSI_Q: "Q", kVK_ANSI_R: "R",
+        kVK_ANSI_S: "S", kVK_ANSI_T: "T", kVK_ANSI_U: "U", kVK_ANSI_V: "V", kVK_ANSI_W: "W", kVK_ANSI_X: "X",
+        kVK_ANSI_Y: "Y", kVK_ANSI_Z: "Z",
+        kVK_ANSI_0: "0", kVK_ANSI_1: "1", kVK_ANSI_2: "2", kVK_ANSI_3: "3", kVK_ANSI_4: "4",
+        kVK_ANSI_5: "5", kVK_ANSI_6: "6", kVK_ANSI_7: "7", kVK_ANSI_8: "8", kVK_ANSI_9: "9",
+        kVK_ANSI_Minus: "-", kVK_ANSI_Equal: "=", kVK_ANSI_LeftBracket: "[", kVK_ANSI_RightBracket: "]",
+        kVK_ANSI_Backslash: "\\", kVK_ANSI_Semicolon: ";", kVK_ANSI_Quote: "'", kVK_ANSI_Comma: ",",
+        kVK_ANSI_Period: ".", kVK_ANSI_Slash: "/", kVK_ANSI_Grave: "`"
+    ]
 
     private static let functionKeyCodes: Set<Int> = [
         kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,

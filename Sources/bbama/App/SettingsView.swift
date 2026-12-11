@@ -130,7 +130,7 @@ struct SettingsView: View {
                     }
                 }
 
-                if settingsStore.settings.activeHotkey == HotkeyPreset.commandSpace.shortcut {
+                if settingsStore.settings.activeHotkey.hasSameKeys(as: HotkeyPreset.commandSpace.shortcut) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("⌘Space로 Spotlight를 대체하려면 macOS 시스템 설정에서 기본 Spotlight 단축키를 꺼주세요.")
                             .font(.caption)

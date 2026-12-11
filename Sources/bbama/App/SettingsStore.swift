@@ -69,6 +69,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var claudeCardModel: String = "sonnet"
     var codexSearchModel: String = ""
     var codexCardModel: String = ""
+    /// Alfred-style clipboard history (off by default; stored only on this Mac).
+    var clipboardHistory = ClipboardHistorySettings()
 
     var hotkeyPreset: HotkeyPreset = .optionSpace
     var extraExcludedDirs: [String] = []
@@ -126,6 +128,7 @@ extension BbamaSettings {
         claudeCardModel = (try? c.decodeIfPresent(String.self, forKey: .claudeCardModel)) ?? d.claudeCardModel
         codexSearchModel = (try? c.decodeIfPresent(String.self, forKey: .codexSearchModel)) ?? d.codexSearchModel
         codexCardModel = (try? c.decodeIfPresent(String.self, forKey: .codexCardModel)) ?? d.codexCardModel
+        clipboardHistory = (try? c.decodeIfPresent(ClipboardHistorySettings.self, forKey: .clipboardHistory)) ?? d.clipboardHistory
 
         hotkeyPreset = (try? c.decodeIfPresent(HotkeyPreset.self, forKey: .hotkeyPreset)) ?? d.hotkeyPreset
         extraExcludedDirs = (try? c.decodeIfPresent([String].self, forKey: .extraExcludedDirs)) ?? d.extraExcludedDirs

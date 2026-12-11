@@ -33,6 +33,9 @@ struct SettingsView: View {
             indexingTab
                 .tabItem { Label("인덱싱", systemImage: "folder.badge.gearshape") }
 
+            ClipboardSettingsTab(settingsStore: settingsStore, monitor: state.clipboardHistory)
+                .tabItem { Label("클립보드", systemImage: "doc.on.clipboard") }
+
             diagnosticsTab
                 .tabItem { Label("상태 · 캐시", systemImage: "chart.bar.doc.horizontal") }
 

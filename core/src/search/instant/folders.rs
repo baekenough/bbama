@@ -489,6 +489,16 @@ mod tests {
     }
 
     #[test]
+    fn folders_are_hidden_while_an_extension_filter_is_present() {
+        let fx = fixture(line!().to_string().as_str());
+        let r = instant::instant_search(&fx.db, &request(".md 위탁", 12, false)).unwrap();
+        assert!(r.items.iter().all(|i| !matches!(i, InstantItem::Folder { .. })));
+        assert!(!r.items.is_empty());
+        let r = instant::instant_search(&fx.db, &request("위탁", 12, false)).unwrap();
+        assert!(r.items.iter().any(|i| matches!(i, InstantItem::Folder { .. })));
+    }
+
+    #[test]
     fn request_flag_defaults_to_on() {
         note_request_options(r#"{"query":"a","apps":[],"limit":5}"#);
         assert!(take_include_folders());

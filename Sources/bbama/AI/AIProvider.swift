@@ -186,7 +186,10 @@ enum AIPromptLibrary {
     """
 
     // Block 2 (Stable Catalog sorted by doc_id ASC + day-granularity date) -> Block 3 (Dynamic Query at the very end)
-    static func buildNaturalSearchUserPrompt(candidates: AiCandidatesResponseDTO, query: String) -> String {
+    /// `maskSensitive`: replace personal / financial IDs (주민·사업자·법인·계좌·카드·전화번호, 이메일) in the
+    /// catalog and the query with tokens such as [주민번호] before the prompt leaves this Mac.
+    static func buildNaturalSearchUserPrompt(candidates: AiCandidatesResponseDTO, query: String, maskSensitive: Bool) -> String {
+        let scrub: (String) -> String = { maskSensitive ? SensitiveDataMasker.mask($0) : $0 }
         let ftsHints = candidates.fts_hint_doc_ids.prefix(15).map(String.init).joined(separator: ",")
         let graphHints = candidates.graph_hint_doc_ids.prefix(15).map(String.init).joined(separator: ",")
         return """
@@ -194,14 +197,14 @@ enum AIPromptLibrary {
         \(candidates.today_date)
 
         [로컬 문서 카탈로그 (doc_id 고정 정렬, 총 \(candidates.candidate_count)건)]
-        \(candidates.stable_catalog_text)
+        \(scrub(candidates.stable_catalog_text))
 
         [로컬 인덱스 힌트]
         FTS 상위 doc_id: [\(ftsHints)]
         그래프 연관 doc_id: [\(graphHints)]
 
         [사용자 질문]
-        \(query)
+        \(scrub(query))
         """
     }
 
@@ -224,17 +227,25 @@ enum AIPromptLibrary {
     {"type":"object","properties":{"cards":{"type":"array","items":{"type":"object","properties":{"doc_id":{"type":"integer"},"one_line_summary":{"type":"string"},"colloquial_tags":{"type":"array","items":{"type":"string"}},"doc_type":{"type":"string"},"period_hint":{"type":"string"},"entities":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","enum":["person","org","project","topic"]},"name":{"type":"string"}},"required":["kind","name"],"additionalProperties":false}}},"required":["doc_id","one_line_summary","colloquial_tags","doc_type","period_hint","entities"],"additionalProperties":false}}},"required":["cards"],"additionalProperties":false}
     """
 
-    static func buildMemoryCardUserPrompt(batch: [PendingCardDocDTO]) -> String {
+    /// `maskSensitive`: every text field (파일명, 폴더, 목차, 본문 발췌) goes through `SensitiveDataMasker`.
+    /// The excerpt is masked before it is shortened, so a number is never cut in half and then missed.
+    static func buildMemoryCardUserPrompt(batch: [PendingCardDocDTO], maskSensitive: Bool) -> String {
+        let scrub: (String) -> String = { maskSensitive ? SensitiveDataMasker.mask($0) : $0 }
         var lines: [String] = ["아래 문서 목록에 대한 기억 카드를 JSON으로 생성하라.\n"]
         for doc in batch {
-            let cleanPreview = doc.preview_text.replacingOccurrences(of: "\n", with: " ").prefix(550)
+            var preview = doc.preview_text.replacingOccurrences(of: "\n", with: " ")
+            if maskSensitive {
+                // The stored excerpt may itself end mid-number.
+                preview = SensitiveDataMasker.dropTrailingPartialNumber(scrub(preview))
+            }
+            let cleanPreview = preview.prefix(550)
             lines.append("""
             ---
             doc_id: \(doc.doc_id)
-            파일명: \(doc.filename)
-            폴더: \(doc.folder_path)
+            파일명: \(scrub(doc.filename))
+            폴더: \(scrub(doc.folder_path))
             수정일: \(doc.mtime_date)
-            목차: \(doc.toc_text)
+            목차: \(scrub(doc.toc_text))
             본문 발췌: \(cleanPreview)
             """)
         }

@@ -32,14 +32,20 @@ actor MemoryCardBuilder {
 
         while !cancelRequested {
             do {
-                let batch = try await core.getPendingCardBatch(limit: batchSize)
+                let batch = try await core.getPendingCardBatch(
+                    limit: batchSize,
+                    excludedDirs: settings.aiExcludedDirsExpanded
+                )
                 if batch.isEmpty {
                     break
                 }
                 batchIndex += 1
                 onProgress("AI 기억 카드 생성 중 (배치 #\(batchIndex), \(batch.count)개 · \(settings.provider.shortName))…")
 
-                let userPrompt = AIPromptLibrary.buildMemoryCardUserPrompt(batch: batch)
+                let userPrompt = AIPromptLibrary.buildMemoryCardUserPrompt(
+                    batch: batch,
+                    maskSensitive: settings.maskSensitiveForAI
+                )
                 let response: AIMemoryCardBatchResponse = try await provider.completeJSON(
                     systemPrompt: AIPromptLibrary.memoryCardSystemPrompt,
                     userPrompt: userPrompt,

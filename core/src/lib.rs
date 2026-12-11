@@ -237,10 +237,27 @@ pub extern "C" fn bbama_delete_document(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn bbama_get_pending_card_batch(core: *mut BbamaCore, limit: i32) -> *mut c_char {
+pub extern "C" fn bbama_get_pending_card_batch(
+    core: *mut BbamaCore,
+    limit: i32,
+    excluded_dirs_json: *const c_char,
+) -> *mut c_char {
     with_read_db(core, |db| {
-        db.get_pending_card_batch(limit).map_err(|e| e.to_string())
+        let excluded = parse_excluded_dirs(excluded_dirs_json)?;
+        db.get_pending_card_batch(limit, &excluded).map_err(|e| e.to_string())
     })
+}
+
+/// `excluded_dirs_json` is a JSON array of absolute folder paths; NULL or empty means none.
+fn parse_excluded_dirs(json: *const c_char) -> Result<Vec<String>, String> {
+    if json.is_null() {
+        return Ok(Vec::new());
+    }
+    let s = cstr_to_str(json)?;
+    if s.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str::<Vec<String>>(s).map_err(|e| e.to_string())
 }
 
 #[unsafe(no_mangle)]
@@ -308,10 +325,12 @@ pub extern "C" fn bbama_collect_ai_candidates(
     core: *mut BbamaCore,
     query: *const c_char,
     max_candidates: i32,
+    excluded_dirs_json: *const c_char,
 ) -> *mut c_char {
     with_read_db(core, |db| {
         let q = cstr_to_str(query)?;
-        search::catalog::collect_ai_candidates(db, q, max_candidates.max(10) as usize)
+        let excluded = parse_excluded_dirs(excluded_dirs_json)?;
+        search::catalog::collect_ai_candidates(db, q, max_candidates.max(10) as usize, &excluded)
             .map_err(|e| e.to_string())
     })
 }
@@ -375,6 +394,114 @@ mod tests {
         let nfd = "SHAI_CB_D0211_\u{1106}\u{1169}\u{1103}\u{1166}\u{11AF}\u{110C}\u{1165}\u{11BC}\u{110B}\u{1174}\u{1109}\u{1165}.hwp";
         let nfc = search::hangul::normalize_hangul_nfc(nfd);
         assert_eq!(nfc, "SHAI_CB_D0211_모델정의서.hwp");
+    }
+
+    /// Builds a DB with 3 docs in an AI-excluded folder (newest) and 2 normal docs (older),
+    /// so a naive "take the newest N pending" batch would consist only of excluded docs.
+    fn db_with_excluded_folder() -> (Database, std::path::PathBuf, Vec<String>) {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "bbama_privacy_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let secret = tmp_dir.join("Documents/계약서");
+        let similar = tmp_dir.join("Documents/계약서2");
+        let normal = tmp_dir.join("Documents/일반");
+        for d in [&secret, &similar, &normal] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let mut db = Database::open_in_memory().unwrap();
+        let mut add = |path: std::path::PathBuf, body: &str| {
+            fs::write(&path, body).unwrap();
+            let parsed = parser::markdown::parse_native_file(&path, &tmp_dir).unwrap();
+            db.upsert_parsed_document(&parsed).unwrap();
+        };
+        add(normal.join("회의록.md"), "# 회의록\n방화벽 점검 회의");
+        add(similar.join("비슷한이름.md"), "# 비슷한 폴더\n이름만 비슷한 폴더의 문서");
+        for i in 0..3 {
+            add(secret.join(format!("비밀{}.md", i)), &format!("# 비밀 {}\n주민번호 900101-1234567 계약", i));
+        }
+        // Make the excluded docs the newest so they sort first.
+        db.conn
+            .execute(
+                "UPDATE documents SET mtime = mtime + 1000 WHERE path LIKE '%/계약서/%'",
+                [],
+            )
+            .unwrap();
+        let excluded = vec![format!("{}/", secret.display())];
+        (db, tmp_dir, excluded)
+    }
+
+    #[test]
+    fn test_pending_cards_skip_excluded_dirs_without_looping() {
+        let (mut db, tmp_dir, excluded) = db_with_excluded_folder();
+
+        // Same loop shape as MemoryCardBuilder.buildAllPending: fetch, "generate", save, repeat until empty.
+        let mut iterations = 0;
+        let mut carded: Vec<String> = Vec::new();
+        loop {
+            iterations += 1;
+            assert!(iterations < 10, "card loop did not terminate");
+            let batch = db.get_pending_card_batch(1, &excluded).unwrap();
+            if batch.is_empty() {
+                break;
+            }
+            for doc in &batch {
+                assert!(!doc.folder_path.ends_with("계약서"), "excluded doc leaked: {}", doc.filename);
+                carded.push(doc.filename.clone());
+            }
+            let cards = batch
+                .iter()
+                .map(|d| MemoryCardInput {
+                    doc_id: d.doc_id,
+                    one_line_summary: "요약".into(),
+                    colloquial_tags: vec![],
+                    doc_type: "".into(),
+                    period_hint: "".into(),
+                    entities: vec![],
+                })
+                .collect();
+            db.save_memory_cards(&SaveMemoryCardsRequest { provider: "claude".into(), cards })
+                .unwrap();
+        }
+        carded.sort();
+        assert_eq!(carded, vec!["비슷한이름.md".to_string(), "회의록.md".to_string()]);
+        // 2 normal docs, one per batch, then one empty fetch ends the loop.
+        assert_eq!(iterations, 3);
+
+        // Without exclusions the 3 excluded docs are still pending (nothing was lost or marked).
+        assert_eq!(db.get_pending_card_batch(10, &[]).unwrap().len(), 3);
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_ai_candidates_leave_out_excluded_dirs() {
+        let (db, tmp_dir, excluded) = db_with_excluded_folder();
+        let all = search::catalog::collect_ai_candidates(&db, "계약 비밀", 50, &[]).unwrap();
+        assert_eq!(all.total_docs, 5);
+        assert!(all.stable_catalog_text.contains("비밀0.md"));
+
+        let filtered = search::catalog::collect_ai_candidates(&db, "계약 비밀", 50, &excluded).unwrap();
+        assert_eq!(filtered.total_docs, 2);
+        assert_eq!(filtered.candidate_count, 2);
+        assert!(!filtered.stable_catalog_text.contains("비밀"), "{}", filtered.stable_catalog_text);
+        assert!(!filtered.stable_catalog_text.contains("900101"));
+        assert!(filtered.stable_catalog_text.contains("비슷한이름.md"));
+        assert!(filtered.stable_catalog_text.contains("회의록.md"));
+        let excluded_ids: Vec<i64> = db
+            .conn
+            .prepare("SELECT id FROM documents WHERE path LIKE '%/계약서/%'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        for id in excluded_ids {
+            assert!(!filtered.fts_hint_doc_ids.contains(&id));
+            assert!(!filtered.graph_hint_doc_ids.contains(&id));
+        }
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
@@ -467,8 +594,8 @@ mod tests {
         )));
 
         // 5. AI candidate catalog is deterministic (Prompt Cache friendly!)
-        let cand1 = search::catalog::collect_ai_candidates(&db, "김대리 보안 감사 뭐더라", 50).unwrap();
-        let cand2 = search::catalog::collect_ai_candidates(&db, "방화벽 점검 파일", 50).unwrap();
+        let cand1 = search::catalog::collect_ai_candidates(&db, "김대리 보안 감사 뭐더라", 50, &[]).unwrap();
+        let cand2 = search::catalog::collect_ai_candidates(&db, "방화벽 점검 파일", 50, &[]).unwrap();
         assert_eq!(cand1.stable_catalog_text, cand2.stable_catalog_text);
         assert!(cand1.graph_hint_doc_ids.contains(&up.doc_id));
 

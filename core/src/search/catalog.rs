@@ -1,7 +1,7 @@
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
-use crate::db::documents::truncate_chars;
+use crate::search::ai_privacy::{is_under_any_dir, normalize_excluded_dirs, truncate_chars_whole_numbers as truncate_chars};
 use crate::db::{Database, DbResult, format_unix_date, graph, now_unix};
 use crate::models::{
     AiCacheLookupResponse, AiCacheStoreRequest, AiCandidatesResponse, AiMatchEntry, InstantItem,
@@ -122,17 +122,35 @@ pub fn clear_ai_cache(db: &Database) -> DbResult<()> {
 }
 
 /// Build a Prompt-Cache-friendly (`doc_id ASC` stably sorted!) compact catalog for natural-language AI ranking.
+/// Documents under `excluded_dirs` are left out of the catalog and the hint id lists entirely.
+/// Catalog fields are truncated without splitting numbers, so no partial ID reaches the prompt.
 pub fn collect_ai_candidates(
     db: &Database,
     query: &str,
     max_candidates: usize,
+    excluded_dirs: &[String],
 ) -> DbResult<AiCandidatesResponse> {
     let catalog_version = db.catalog_version()?;
-    let total_docs: i64 = db.conn.query_row(
+    let excluded_dirs = normalize_excluded_dirs(excluded_dirs);
+    let mut excluded_ids: BTreeSet<i64> = BTreeSet::new();
+    if !excluded_dirs.is_empty() {
+        let mut stmt = db
+            .conn
+            .prepare("SELECT id, path FROM documents WHERE parse_status = 'ok'")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for r in rows {
+            let (id, path) = r?;
+            if is_under_any_dir(&path, &excluded_dirs) {
+                excluded_ids.insert(id);
+            }
+        }
+    }
+    let all_ok_docs: i64 = db.conn.query_row(
         "SELECT COUNT(*) FROM documents WHERE parse_status = 'ok'",
         [],
         |r| r.get(0),
     )?;
+    let total_docs = all_ok_docs - excluded_ids.len() as i64;
     let today_date = format_unix_date(now_unix());
 
     if total_docs == 0 {
@@ -156,12 +174,14 @@ pub fn collect_ai_candidates(
             InstantItem::Document { doc_id, .. } => Some(*doc_id),
             _ => None,
         })
+        .filter(|id| !excluded_ids.contains(id))
         .collect();
 
     let tokens = extract_query_tokens(query);
     let graph_hint_doc_ids: Vec<i64> = graph::find_graph_candidate_docs(db, &tokens, 15)?
         .into_iter()
         .map(|(id, _)| id)
+        .filter(|id| !excluded_ids.contains(id))
         .collect();
 
     let is_full_catalog = total_docs <= FULL_CATALOG_THRESHOLD;
@@ -176,7 +196,10 @@ pub fn collect_ai_candidates(
         )?;
         let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
         for r in rows {
-            selected_ids.insert(r?);
+            let id = r?;
+            if !excluded_ids.contains(&id) {
+                selected_ids.insert(id);
+            }
         }
     } else {
         for id in &fts_hint_doc_ids {
@@ -192,12 +215,16 @@ pub fn collect_ai_candidates(
              ORDER BY COALESCE(last_opened_at, mtime) DESC
              LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![cap as i64], |r| r.get::<_, i64>(0))?;
+        let fetch = (cap + excluded_ids.len()) as i64;
+        let rows = stmt.query_map(params![fetch], |r| r.get::<_, i64>(0))?;
         for r in rows {
             if selected_ids.len() >= cap {
                 break;
             }
-            selected_ids.insert(r?);
+            let id = r?;
+            if !excluded_ids.contains(&id) {
+                selected_ids.insert(id);
+            }
         }
     }
 

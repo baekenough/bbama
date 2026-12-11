@@ -78,6 +78,10 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var maxFileSizeMB: Int = 50
     var autoBuildCards: Bool = false
     var cardBatchSize: Int = 15
+    /// Replace 주민·사업자·법인·계좌·카드·전화번호 and e-mail addresses with tokens before text is sent to AI.
+    var maskSensitiveForAI: Bool = true
+    /// Folders whose documents are never sent to AI (no memory cards, left out of AI search catalogs).
+    var aiExcludedDirs: [String] = []
 
     var activeSearchModel: String {
         switch provider {
@@ -133,6 +137,8 @@ extension BbamaSettings {
         maxFileSizeMB = (try? c.decodeIfPresent(Int.self, forKey: .maxFileSizeMB)) ?? d.maxFileSizeMB
         autoBuildCards = (try? c.decodeIfPresent(Bool.self, forKey: .autoBuildCards)) ?? d.autoBuildCards
         cardBatchSize = (try? c.decodeIfPresent(Int.self, forKey: .cardBatchSize)) ?? d.cardBatchSize
+        maskSensitiveForAI = (try? c.decodeIfPresent(Bool.self, forKey: .maskSensitiveForAI)) ?? d.maskSensitiveForAI
+        aiExcludedDirs = (try? c.decodeIfPresent([String].self, forKey: .aiExcludedDirs)) ?? d.aiExcludedDirs
     }
 }
 

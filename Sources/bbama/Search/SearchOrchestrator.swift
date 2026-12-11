@@ -64,14 +64,22 @@ struct SearchOrchestrator: Sendable {
         }
 
         // 2. Collect Prompt-Cache-friendly (`doc_id ASC`) candidate catalog from Rust core
-        let candidates = try await core.collectAICandidates(query: trimmed, maxCandidates: 30)
+        let candidates = try await core.collectAICandidates(
+            query: trimmed,
+            maxCandidates: 30,
+            excludedDirs: settings.aiExcludedDirsExpanded
+        )
         guard candidates.candidate_count > 0 else {
             return NaturalSearchOutcome(documents: [], fromCache: false, elapsedMs: elapsedMs(since: started), candidateCount: 0, isFullCatalog: true)
         }
 
         // 3. Call user's selected CLI (Claude Code or Codex)
         let provider = AIProviderFactory.make(from: settings)
-        let userPrompt = AIPromptLibrary.buildNaturalSearchUserPrompt(candidates: candidates, query: trimmed)
+        let userPrompt = AIPromptLibrary.buildNaturalSearchUserPrompt(
+            candidates: candidates,
+            query: trimmed,
+            maskSensitive: settings.maskSensitiveForAI
+        )
         let response: AIRankedMatchesResponse = try await provider.completeJSON(
             systemPrompt: AIPromptLibrary.naturalSearchSystemPrompt,
             userPrompt: userPrompt,

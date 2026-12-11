@@ -191,10 +191,22 @@ impl Database {
         }
     }
 
-    pub fn get_pending_card_batch(&self, limit: i32) -> DbResult<Vec<PendingCardDoc>> {
+    /// Next documents that need a memory card, newest first.
+    /// Documents under `excluded_dirs` (folders the user never wants sent to AI) are skipped here,
+    /// inside the query loop, so they never fill a batch: otherwise a batch made only of excluded
+    /// documents would come back on every call and card generation could never get past them.
+    pub fn get_pending_card_batch(
+        &self,
+        limit: i32,
+        excluded_dirs: &[String],
+    ) -> DbResult<Vec<PendingCardDoc>> {
+        let excluded = crate::search::ai_privacy::normalize_excluded_dirs(excluded_dirs);
+        let limit = limit.max(1) as usize;
+        // No SQL LIMIT when filtering: rows are stepped lazily and we stop once `limit` are kept.
+        let sql_limit: i64 = if excluded.is_empty() { limit as i64 } else { -1 };
         let mut stmt = self.conn.prepare(
             "SELECT d.id, d.filename, d.folder_path, d.ext, d.mtime,
-                    COALESCE(d.toc_text, ''), COALESCE(d.preview_text, ''), d.content_hash
+                    COALESCE(d.toc_text, ''), COALESCE(d.preview_text, ''), d.content_hash, d.path
              FROM documents d
              LEFT JOIN memory_cards mc ON mc.doc_id = d.id
              WHERE d.parse_status = 'ok'
@@ -202,9 +214,18 @@ impl Database {
              ORDER BY d.mtime DESC
              LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit.max(1)], |row| {
+        let mut rows = stmt.query(params![sql_limit])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            if out.len() >= limit {
+                break;
+            }
+            let path: String = row.get(8)?;
+            if crate::search::ai_privacy::is_under_any_dir(&path, &excluded) {
+                continue;
+            }
             let mtime: f64 = row.get(4)?;
-            Ok(PendingCardDoc {
+            out.push(PendingCardDoc {
                 doc_id: row.get(0)?,
                 filename: row.get(1)?,
                 folder_path: row.get(2)?,
@@ -213,11 +234,7 @@ impl Database {
                 toc_text: row.get(5)?,
                 preview_text: row.get(6)?,
                 content_hash: row.get(7)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
+            });
         }
         Ok(out)
     }

@@ -34,6 +34,10 @@ final class LauncherPanel: NSPanel {
 
     override func resignKey() {
         super.resignKey()
+        // A row is being dragged out to another app: stay open until the drop (LauncherDragOut).
+        if LauncherDragOut.shared.isActive {
+            return
+        }
         // Close launcher when user clicks outside (unless Quick Look panel took focus)
         if let ql = QLPreviewPanel.shared(), ql.isVisible {
             return

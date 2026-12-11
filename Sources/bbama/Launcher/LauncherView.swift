@@ -180,6 +180,7 @@ struct LauncherView: View {
                                 appScanner: state.appScanner
                             )
                             .contentShape(Rectangle())
+                            .launcherDragOut(path: row.filePath, state: state)
                             .onTapGesture {
                                 state.selectedIndex = idx
                                 state.activateSelected(revealInFinder: NSEvent.modifierFlags.contains(.command))

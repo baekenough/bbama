@@ -42,6 +42,7 @@ struct LauncherView: View {
                 )
         )
         .background(ShortcutMonitorView(state: state))
+        .overlay(FileActionMenuOverlay(state: state))
     }
 
     private var searchHeader: some View {
@@ -267,6 +268,7 @@ struct LauncherView: View {
                         .lineLimit(1)
                 }
             }
+            keyHint("⌘K", "동작")
 
             Spacer()
 

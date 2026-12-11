@@ -26,6 +26,65 @@ pub struct Database {
     pub path: PathBuf,
 }
 
+#[cfg(test)]
+mod retry_locked_files_tests {
+    use super::Database;
+    use crate::models::ParseFailureInput;
+
+    #[test]
+    fn failed_locked_files_are_requeued_once() {
+        let dir = std::env::temp_dir().join(format!("bbama-retry-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("index.db");
+        let _ = std::fs::remove_file(&db_path);
+        let mk = |name: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, b"x").unwrap();
+            p.to_string_lossy().to_string()
+        };
+        let cases = [
+            (mk("a.pdf"), "암호로 보호된 PDF 파일입니다 (PDF 열기 암호는 지원하지 않습니다)", true),
+            (mk("b.xls"), "XLS 파일이 암호화되어 있어 파싱할 수 없습니다", true),
+            (mk("c.xlsx"), "FileHeader 스트림 없음", true),
+            (mk("d.hwp"), "FileHeader 스트림 없음", false),
+            (mk("e.pdf"), "지원하지 않는 파일 형식입니다.", false),
+        ];
+        {
+            let mut db = Database::open(&db_path).unwrap();
+            for (p, e, _) in &cases {
+                db.mark_parse_failed(&ParseFailureInput {
+                    path: p.clone(),
+                    home_path: dir.to_string_lossy().to_string(),
+                    error: (*e).into(),
+                })
+                .unwrap();
+            }
+            // The rows were written after this database's one-time migration ran: rewind it.
+            db.conn
+                .execute("DELETE FROM app_meta WHERE key = 'retry_locked_files_v1'", [])
+                .unwrap();
+        }
+        let mtime = |db: &Database, p: &str| -> f64 {
+            db.conn
+                .query_row("SELECT mtime FROM documents WHERE path = ?1", [p], |r| r.get(0))
+                .unwrap()
+        };
+        let db = Database::open(&db_path).unwrap();
+        for (p, e, requeued) in &cases {
+            assert_eq!(mtime(&db, p) == 0.0, *requeued, "{p}: {e}");
+        }
+        db.conn
+            .execute("UPDATE documents SET mtime = 5 WHERE path = ?1", [&cases[0].0])
+            .unwrap();
+        drop(db);
+
+        // Runs only once.
+        let db = Database::open(&db_path).unwrap();
+        assert_eq!(mtime(&db, &cases[0].0), 5.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 impl Database {
     pub fn open(path: impl AsRef<Path>) -> DbResult<Self> {
         let path = path.as_ref().to_path_buf();
@@ -178,6 +237,21 @@ impl Database {
             "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('hash_card_reuses', '0')",
             [],
         )?;
+        // One-time: password-protected files used to stay failed (encrypted Office files even
+        // with a misleading "FileHeader 스트림 없음"). They are now indexed by name with a lock
+        // note, so give those failures one more try (mtime 0 never matches the real file).
+        if self.get_meta_i64("retry_locked_files_v1", 0)? < 1 {
+            self.conn.execute(
+                "UPDATE documents SET mtime = 0 WHERE parse_status = 'failed' AND (
+                    parse_error LIKE '암호로 보호된%'
+                    OR parse_error LIKE '%파일이 암호화되어 있어%'
+                    OR parse_error LIKE '배포용으로 암호화된%'
+                    OR (parse_error = 'FileHeader 스트림 없음'
+                        AND ext IN ('xlsx', 'xlsm', 'docx', 'pptx', 'doc', 'xls', 'ppt')))",
+                [],
+            )?;
+            self.bump_meta_i64("retry_locked_files_v1", 1)?;
+        }
         self.conn.execute(
             "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('ai_cache_total_hits', '0')",
             [],

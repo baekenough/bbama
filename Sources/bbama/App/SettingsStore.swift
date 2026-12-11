@@ -109,6 +109,33 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     }
 }
 
+// Decode field by field so a settings.json written by an older version (missing newer keys)
+// keeps the user's values instead of failing the whole decode and resetting everything to defaults.
+// Defined in an extension so the memberwise initializer stays available.
+extension BbamaSettings {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = BbamaSettings()
+        provider = (try? c.decodeIfPresent(AIProviderKind.self, forKey: .provider)) ?? d.provider
+        claudeCLIPath = (try? c.decodeIfPresent(String.self, forKey: .claudeCLIPath)) ?? d.claudeCLIPath
+        codexCLIPath = (try? c.decodeIfPresent(String.self, forKey: .codexCLIPath)) ?? d.codexCLIPath
+        bunPath = (try? c.decodeIfPresent(String.self, forKey: .bunPath)) ?? d.bunPath
+        kordocWorkerPath = (try? c.decodeIfPresent(String.self, forKey: .kordocWorkerPath)) ?? d.kordocWorkerPath
+
+        claudeSearchModel = (try? c.decodeIfPresent(String.self, forKey: .claudeSearchModel)) ?? d.claudeSearchModel
+        claudeCardModel = (try? c.decodeIfPresent(String.self, forKey: .claudeCardModel)) ?? d.claudeCardModel
+        codexSearchModel = (try? c.decodeIfPresent(String.self, forKey: .codexSearchModel)) ?? d.codexSearchModel
+        codexCardModel = (try? c.decodeIfPresent(String.self, forKey: .codexCardModel)) ?? d.codexCardModel
+
+        hotkeyPreset = (try? c.decodeIfPresent(HotkeyPreset.self, forKey: .hotkeyPreset)) ?? d.hotkeyPreset
+        extraExcludedDirs = (try? c.decodeIfPresent([String].self, forKey: .extraExcludedDirs)) ?? d.extraExcludedDirs
+        allowedExtensions = (try? c.decodeIfPresent([String].self, forKey: .allowedExtensions)) ?? d.allowedExtensions
+        maxFileSizeMB = (try? c.decodeIfPresent(Int.self, forKey: .maxFileSizeMB)) ?? d.maxFileSizeMB
+        autoBuildCards = (try? c.decodeIfPresent(Bool.self, forKey: .autoBuildCards)) ?? d.autoBuildCards
+        cardBatchSize = (try? c.decodeIfPresent(Int.self, forKey: .cardBatchSize)) ?? d.cardBatchSize
+    }
+}
+
 @MainActor
 final class SettingsStore: ObservableObject {
     @Published var settings: BbamaSettings {

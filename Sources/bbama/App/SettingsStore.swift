@@ -76,6 +76,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv"
     ]
     var maxFileSizeMB: Int = 50
+    /// Launcher currency conversion with Hana Bank rates ("100 eur"). Off by default because it uses the network.
+    var currencyConversionEnabled: Bool = false
     var autoBuildCards: Bool = false
     var cardBatchSize: Int = 15
 
@@ -131,6 +133,7 @@ extension BbamaSettings {
         extraExcludedDirs = (try? c.decodeIfPresent([String].self, forKey: .extraExcludedDirs)) ?? d.extraExcludedDirs
         allowedExtensions = (try? c.decodeIfPresent([String].self, forKey: .allowedExtensions)) ?? d.allowedExtensions
         maxFileSizeMB = (try? c.decodeIfPresent(Int.self, forKey: .maxFileSizeMB)) ?? d.maxFileSizeMB
+        currencyConversionEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .currencyConversionEnabled)) ?? d.currencyConversionEnabled
         autoBuildCards = (try? c.decodeIfPresent(Bool.self, forKey: .autoBuildCards)) ?? d.autoBuildCards
         cardBatchSize = (try? c.decodeIfPresent(Int.self, forKey: .cardBatchSize)) ?? d.cardBatchSize
     }

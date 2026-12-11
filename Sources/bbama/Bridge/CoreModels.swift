@@ -87,6 +87,8 @@ struct AppEntryInputDTO: Codable, Sendable {
 
 struct InstantSearchRequestDTO: Codable, Sendable {
     let query: String
+    /// Local offset so the core resolves `오늘` / `이번달` filters on the user's calendar.
+    var utc_offset_secs: Int? = TimeZone.current.secondsFromGMT()
     let apps: [AppEntryInputDTO]
     let limit: Int
 }
@@ -162,6 +164,8 @@ enum InstantItemDTO: Decodable, Sendable, Identifiable {
 
 struct InstantSearchResponseDTO: Decodable, Sendable {
     let items: [InstantItemDTO]
+    /// Active filter chips (absent when the query has no filter tokens).
+    let filters: [SearchFilterChipDTO]?
     let suggest_ai: Bool
     let elapsed_ms: Double
 }

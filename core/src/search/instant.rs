@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use crate::db::{Database, DbResult, graph};
 use crate::models::{InstantItem, InstantSearchRequest, InstantSearchResponse};
-use crate::search::{calculator, hangul};
+use crate::search::{calculator, filters, hangul};
 
 /// Flat bonus for a document that contains the whole multi-token query as one exact string.
 const PHRASE_MATCH_BONUS: f64 = 600.0;
@@ -18,11 +18,19 @@ pub fn instant_search(
     let query = normalized_query.as_str();
     let limit = req.limit.clamp(1, 30);
 
+    // Filter tokens (`.pdf`, `최근7일`, `폴더:위탁`) take a separate document-only path;
+    // queries without them continue below unchanged.
+    let parsed = filters::parse(query, req.utc_offset_secs.unwrap_or(0), crate::db::now_unix());
+    if parsed.is_active() {
+        return filters::filtered_search(db, &parsed, limit, started);
+    }
+
     if query.is_empty() {
         // Show recently opened / modified documents when query is empty
         let recent = recent_documents(db, limit.min(8))?;
         return Ok(InstantSearchResponse {
             items: recent,
+            filters: Vec::new(),
             suggest_ai: false,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         });
@@ -90,6 +98,7 @@ pub fn instant_search(
 
     Ok(InstantSearchResponse {
         items: final_items,
+        filters: Vec::new(),
         suggest_ai,
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
     })
@@ -470,6 +479,7 @@ mod tests {
             db,
             &InstantSearchRequest {
                 query: query.to_string(),
+                utc_offset_secs: None,
                 apps: vec![],
                 limit: 10,
             },

@@ -59,6 +59,8 @@ final class AppState: ObservableObject {
     @Published var focusNonce: Int = 0
     @Published var rows: [LauncherRow] = []
     @Published var selectedIndex: Int = 0
+    /// Filter tokens recognized in the current query (`.pdf`, `최근7일`, `폴더:위탁`), shown as chips.
+    @Published var activeSearchFilters: [SearchFilterChipDTO] = []
     @Published var isAISearching: Bool = false
     @Published var aiStatusText: String? = nil
     @Published var aiErrorText: String? = nil
@@ -243,6 +245,7 @@ final class AppState: ObservableObject {
             guard !Task.isCancelled, currentTrimmed == targetTrimmed else { return }
             self.instantElapsedMs = res.elapsed_ms
             self.lastInstantItems = res.items
+            self.activeSearchFilters = res.filters ?? []
             rebuildRows(for: currentTrimmed, instantItems: res.items, suggestAI: res.suggest_ai)
         } catch {
             addLog("즉시 검색 오류: \(error.localizedDescription)", isError: true)

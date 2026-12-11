@@ -33,6 +33,8 @@ char* bbama_clear_ai_cache(BbamaCore* core);
 char* bbama_collect_ai_candidates(BbamaCore* core, const char* query, int32_t max_candidates);
 char* bbama_get_documents_by_ids(BbamaCore* core, const char* ids_json);
 char* bbama_record_open(BbamaCore* core, int64_t doc_id);
+// Stored extracted text of one document (max_chars <= 0 means the core's default cap)
+char* bbama_get_document_text(BbamaCore* core, int64_t doc_id, int32_t max_chars);
 char* bbama_get_stats(BbamaCore* core);
 char* bbama_get_failed_documents(BbamaCore* core, int32_t limit);
 char* bbama_reset_index(BbamaCore* core);

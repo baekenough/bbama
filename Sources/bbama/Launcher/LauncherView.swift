@@ -19,7 +19,11 @@ struct LauncherView: View {
                 )
                 .frame(height: state.isAISearching ? 1.5 : 1)
                 .animation(.easeInOut(duration: 0.25), value: state.isAISearching)
-            resultsList
+            if let preview = state.textPreview {
+                TextPreviewPane(session: preview, onClose: { state.closeTextPreview() })
+            } else {
+                resultsList
+            }
             Divider().opacity(0.28)
             footerBar
         }
@@ -270,12 +274,22 @@ struct LauncherView: View {
 
             Spacer()
 
-            HStack(spacing: 9) {
-                keyHint("↩", "열기")
-                keyHint("⌘↩", "폴더")
-                keyHint("⌘Y", "미리보기")
-                keyHint("Tab", "AI")
-                keyHint("⇧Tab", "강제")
+            if state.textPreview != nil {
+                HStack(spacing: 9) {
+                    keyHint("↩", "열기")
+                    keyHint("⌘↩", "폴더")
+                    keyHint("↑↓", "다른 문서")
+                    keyHint("⌘Y", "닫기")
+                    keyHint("⎋", "닫기")
+                }
+            } else {
+                HStack(spacing: 9) {
+                    keyHint("↩", "열기")
+                    keyHint("⌘↩", "폴더")
+                    keyHint("⌘Y", "미리보기")
+                    keyHint("Tab", "AI")
+                    keyHint("⇧Tab", "강제")
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -814,10 +828,28 @@ private struct ShortcutMonitorView: NSViewRepresentable {
             guard NSApp.keyWindow is LauncherPanel else { return event }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
+            if state.textPreview != nil {
+                let responder = NSApp.keyWindow?.firstResponder as? NSTextView
+                let inSearchField = responder?.isFieldEditor ?? false
+                switch event.keyCode {
+                case 53: // Esc -> back to the results list (instead of hiding the launcher)
+                    if inSearchField, responder?.hasMarkedText() == true { return event }
+                    state.closeTextPreview()
+                    return nil
+                case 36, 76: // Return while the preview text has focus -> open / reveal like the list
+                    if !inSearchField {
+                        state.activateSelected(revealInFinder: flags.contains(.command))
+                        return nil
+                    }
+                default:
+                    break
+                }
+            }
+
             if flags.contains(.command) {
                 switch event.keyCode {
-                case 16: // Cmd+Y -> Quick Look
-                    state.quickLookSelected()
+                case 16: // Cmd+Y -> Quick Look / text preview; Shift+Cmd+Y -> text preview for any indexed doc
+                    state.quickLookSelected(forceText: flags.contains(.shift))
                     return nil
                 case 8: // Cmd+C -> Copy path when no text selected in search field
                     if let editor = NSApp.keyWindow?.firstResponder as? NSTextView,

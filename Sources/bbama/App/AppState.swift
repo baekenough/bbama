@@ -29,6 +29,23 @@ enum LauncherRow: Identifiable {
         }
     }
 
+    /// Lower-cased extension for document rows (nil for apps, calculator and the AI trigger).
+    var documentExt: String? {
+        switch self {
+        case .aiDocument(let doc): return doc.ext.lowercased()
+        case .instant(.document(_, _, _, _, let ext, _, _, _, _)): return ext.lowercased()
+        default: return nil
+        }
+    }
+
+    var documentFilename: String? {
+        switch self {
+        case .aiDocument(let doc): return doc.filename
+        case .instant(.document(_, _, let filename, _, _, _, _, _, _)): return filename
+        default: return nil
+        }
+    }
+
     var documentId: Int64? {
         switch self {
         case .aiDocument(let doc): return doc.docId
@@ -63,6 +80,8 @@ final class AppState: ObservableObject {
     @Published var aiStatusText: String? = nil
     @Published var aiErrorText: String? = nil
     @Published var instantElapsedMs: Double = 0
+    /// In-launcher text preview (HWP/HWPX, or any indexed document with ⇧⌘Y). nil = results list.
+    @Published var textPreview: TextPreviewSession? = nil
 
     // Menu Bar & Diagnostics State
     @Published var stats: CoreStatsDTO = .empty
@@ -195,6 +214,7 @@ final class AppState: ObservableObject {
     }
 
     func onLauncherOpened() {
+        closeTextPreview()
         appScanner.refresh()
         query = ""
         focusNonce += 1
@@ -211,6 +231,12 @@ final class AppState: ObservableObject {
     }
 
     func onQueryChanged(_ newQuery: String) {
+        // The result list is about to change; a preview of the old selection would be misleading.
+        if let preview = textPreview,
+           preview.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            != newQuery.trimmingCharacters(in: .whitespacesAndNewlines) {
+            closeTextPreview()
+        }
         if query != newQuery {
             query = newQuery
         }
@@ -356,6 +382,9 @@ final class AppState: ObservableObject {
     func moveSelection(_ delta: Int) {
         guard !rows.isEmpty else { return }
         selectedIndex = (selectedIndex + delta + rows.count) % rows.count
+        if let preview = textPreview {
+            followSelectionInTextPreview(forced: preview.forced)
+        }
     }
 
     func activateSelected(revealInFinder: Bool = false) {
@@ -398,9 +427,91 @@ final class AppState: ObservableObject {
         }
     }
 
-    func quickLookSelected() {
-        guard rows.indices.contains(selectedIndex), let path = rows[selectedIndex].filePath else { return }
-        QuickLookController.shared.togglePreview(for: path)
+    /// ⌘Y: Quick Look for formats macOS can render, bbama's stored-text preview for HWP/HWPX
+    /// (and for indexed files that no longer exist on disk). ⇧⌘Y (`forceText`) uses the text
+    /// preview for any indexed document. Pressing it again closes the preview.
+    func quickLookSelected(forceText: Bool = false) {
+        guard rows.indices.contains(selectedIndex) else { return }
+        let row = rows[selectedIndex]
+        let route = previewRoute(for: row, forceText: forceText)
+
+        if let current = textPreview {
+            closeTextPreview()
+            if case .text(let docId) = route, docId == current.docId { return } // toggle off
+        }
+
+        switch route {
+        case .text:
+            QuickLookController.shared.closeIfVisible()
+            openTextPreview(for: row, forced: forceText)
+        case .quickLook(let path):
+            QuickLookController.shared.togglePreview(for: path)
+        case .none:
+            break
+        }
+    }
+
+    func closeTextPreview() {
+        textPreviewLoad?.cancel()
+        textPreviewLoad = nil
+        textPreview = nil
+    }
+
+    private var textPreviewLoad: Task<Void, Never>?
+
+    private func previewRoute(for row: LauncherRow, forceText: Bool) -> PreviewRoute {
+        let path = row.filePath
+        return TextPreviewPolicy.route(
+            path: path,
+            ext: row.documentExt,
+            docId: row.documentId,
+            fileExists: path.map { FileManager.default.fileExists(atPath: $0) } ?? false,
+            forceText: forceText
+        )
+    }
+
+    /// Arrow keys while the preview is open: show the newly selected document, or go back to the list.
+    private func followSelectionInTextPreview(forced: Bool) {
+        guard rows.indices.contains(selectedIndex) else {
+            closeTextPreview()
+            return
+        }
+        let row = rows[selectedIndex]
+        if case .text = previewRoute(for: row, forceText: forced) {
+            openTextPreview(for: row, forced: forced)
+        } else {
+            closeTextPreview()
+        }
+    }
+
+    private func openTextPreview(for row: LauncherRow, forced: Bool) {
+        guard let docId = row.documentId, let path = row.filePath else { return }
+        textPreviewLoad?.cancel()
+        let session = TextPreviewSession(
+            docId: docId,
+            path: path,
+            filenameHint: row.documentFilename ?? (path as NSString).lastPathComponent,
+            query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+            forced: forced
+        )
+        textPreview = session
+        guard let core else {
+            textPreview?.phase = .failed("인덱스 DB를 열지 못해 미리보기를 표시할 수 없습니다.")
+            return
+        }
+        let sessionId = session.id
+        textPreviewLoad = Task { [weak self] in
+            let phase: TextPreviewSession.Phase
+            do {
+                let doc = try await core.getDocumentText(docId: docId)
+                // Table cleanup and composition can take a few ms on long documents: keep it off the main actor.
+                phase = .loaded(await Task.detached(priority: .userInitiated) { LoadedTextPreview(doc: doc) }.value)
+            } catch {
+                phase = .failed("본문을 불러오지 못했습니다: \(error.localizedDescription)")
+            }
+            guard !Task.isCancelled, let self, self.textPreview?.id == sessionId else { return }
+            self.textPreview?.phase = phase
+        }
     }
 
     func copySelectedPath() {

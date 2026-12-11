@@ -245,3 +245,27 @@ struct FailedDocumentDTO: Codable, Sendable, Identifiable {
     let error: String
     let indexed_at: Double
 }
+
+struct DocumentTextSectionDTO: Codable, Sendable, Equatable {
+    let heading: String
+    let content: String
+}
+
+/// Stored extracted text of one document (`bbama_get_document_text`).
+struct DocumentTextDTO: Codable, Sendable, Equatable {
+    let found: Bool
+    let doc_id: Int64
+    let path: String
+    let filename: String
+    let folder_path: String
+    let ext: String
+    let mtime: Double
+    let mtime_date: String
+    let toc_text: String
+    let parse_status: String
+    let parse_error: String?
+    let sections: [DocumentTextSectionDTO]
+    let returned_chars: Int
+    let total_chars: Int
+    let truncated: Bool
+}

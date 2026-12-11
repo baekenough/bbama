@@ -262,3 +262,36 @@ pub struct FailedDocumentDto {
     pub error: String,
     pub indexed_at: f64,
 }
+
+/// One extracted section of a document, for the in-launcher text preview.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DocumentTextSection {
+    pub heading: String,
+    pub content: String,
+}
+
+/// Stored text of one indexed document (used by the ⌘Y text preview for formats
+/// Quick Look cannot render, such as HWP/HWPX).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DocumentTextDto {
+    /// False when no document with the requested id is in the index.
+    pub found: bool,
+    pub doc_id: i64,
+    pub path: String,
+    pub filename: String,
+    pub folder_path: String,
+    pub ext: String,
+    pub mtime: f64,
+    pub mtime_date: String,
+    pub toc_text: String,
+    /// "ok" or "failed".
+    pub parse_status: String,
+    pub parse_error: Option<String>,
+    pub sections: Vec<DocumentTextSection>,
+    /// Characters returned in `sections` (headings + contents).
+    pub returned_chars: usize,
+    /// Characters stored for the whole document.
+    pub total_chars: usize,
+    /// True when `sections` was cut at `max_chars`.
+    pub truncated: bool,
+}

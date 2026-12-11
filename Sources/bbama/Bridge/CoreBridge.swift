@@ -170,6 +170,15 @@ final class CoreBridge: @unchecked Sendable {
         }.value
     }
 
+    /// Stored text of one indexed document for the in-launcher preview.
+    /// `maxChars <= 0` uses the core's default cap.
+    func getDocumentText(docId: Int64, maxChars: Int32 = 0) async throws -> DocumentTextDTO {
+        try await Task.detached(priority: .userInitiated) { [self] in
+            let ptr = bbama_get_document_text(self.handle, docId, maxChars)
+            return try self.decodeCString(ptr, as: DocumentTextDTO.self)
+        }.value
+    }
+
     func recordOpen(docId: Int64) async throws {
         try await Task.detached(priority: .utility) { [self] in
             let ptr = bbama_record_open(self.handle, docId)

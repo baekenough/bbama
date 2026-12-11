@@ -172,6 +172,18 @@ pub enum InstantItem {
         bundle_id: String,
         score: f64,
     },
+    /// A folder that holds indexed documents (directly or in subfolders).
+    Folder {
+        /// Absolute path on disk (as stored by the scanner, so it opens as-is).
+        path: String,
+        /// Folder name, Hangul NFC-normalized.
+        name: String,
+        /// Parent folder relative to the home folder (`~` for the home folder itself).
+        parent_path: String,
+        /// Number of indexed documents inside, including subfolders.
+        doc_count: i64,
+        score: f64,
+    },
     Document {
         doc_id: i64,
         path: String,

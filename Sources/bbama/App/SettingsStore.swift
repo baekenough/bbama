@@ -70,6 +70,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var codexSearchModel: String = ""
     var codexCardModel: String = ""
 
+    /// Show folders (e.g. `02.위탁`) in launcher results next to documents and apps.
+    var searchFolders: Bool = true
     var hotkeyPreset: HotkeyPreset = .optionSpace
     var extraExcludedDirs: [String] = []
     var allowedExtensions: [String] = [
@@ -127,6 +129,7 @@ extension BbamaSettings {
         codexSearchModel = (try? c.decodeIfPresent(String.self, forKey: .codexSearchModel)) ?? d.codexSearchModel
         codexCardModel = (try? c.decodeIfPresent(String.self, forKey: .codexCardModel)) ?? d.codexCardModel
 
+        searchFolders = (try? c.decodeIfPresent(Bool.self, forKey: .searchFolders)) ?? d.searchFolders
         hotkeyPreset = (try? c.decodeIfPresent(HotkeyPreset.self, forKey: .hotkeyPreset)) ?? d.hotkeyPreset
         extraExcludedDirs = (try? c.decodeIfPresent([String].self, forKey: .extraExcludedDirs)) ?? d.extraExcludedDirs
         allowedExtensions = (try? c.decodeIfPresent([String].self, forKey: .allowedExtensions)) ?? d.allowedExtensions
@@ -173,6 +176,7 @@ final class SettingsStore: ObservableObject {
             loaded.bunPath = ""
         }
         let bunPathChanged = loaded.bunPath != originalBunPath
+        FolderSearchPreference.isEnabled = loaded.searchFolders
         self.settings = loaded
         // didSet does not fire inside init, so persist load-time corrections explicitly.
         if workerPathChanged || bunPathChanged { save() }
@@ -218,6 +222,7 @@ final class SettingsStore: ObservableObject {
     }
 
     private func save() {
+        FolderSearchPreference.isEnabled = settings.searchFolders
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(settings) {

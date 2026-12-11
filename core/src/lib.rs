@@ -262,6 +262,7 @@ pub extern "C" fn bbama_instant_search(
 ) -> *mut c_char {
     with_read_db(core, |db| {
         let s = cstr_to_str(req_json)?;
+        search::instant::folders::note_request_options(s);
         let req: InstantSearchRequest = serde_json::from_str(s).map_err(|e| e.to_string())?;
         search::instant::instant_search(db, &req).map_err(|e| e.to_string())
     })

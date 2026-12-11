@@ -8,6 +8,8 @@ struct FfiResponse<T: Decodable>: Decodable {
 
 struct ScanConfigDTO: Codable, Sendable {
     var extra_excluded_dirs: [String]
+    var extra_included_dirs: [String]
+    var disabled_default_excludes: [String]
     var allowed_extensions: [String]
     var max_file_size_bytes: UInt64
 }
@@ -16,6 +18,8 @@ struct ScanDiffResultDTO: Codable, Sendable {
     let native_files: [String]
     let kordoc_files: [String]
     let deleted_paths: [String]
+    /// Cloud online-only files: index by name/path only (reading them would download them).
+    let placeholder_files: [String]?
     let unchanged_count: Int
     let scanned_total: Int
 }

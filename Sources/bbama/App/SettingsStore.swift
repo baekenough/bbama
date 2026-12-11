@@ -72,6 +72,10 @@ struct BbamaSettings: Codable, Equatable, Sendable {
 
     var hotkeyPreset: HotkeyPreset = .optionSpace
     var extraExcludedDirs: [String] = []
+    /// Extra folders scanned besides ~ (e.g. ~/OneDrive, which points into ~/Library/CloudStorage).
+    var extraIncludedDirs: [String] = []
+    /// Default exclusion folder names (IndexingCoordinator.defaultExcludedDirNames) the user turned off.
+    var disabledDefaultExcludes: [String] = []
     var allowedExtensions: [String] = [
         "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv"
     ]
@@ -103,6 +107,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     func toScanConfig() -> ScanConfigDTO {
         ScanConfigDTO(
             extra_excluded_dirs: extraExcludedDirs,
+            extra_included_dirs: extraIncludedDirs,
+            disabled_default_excludes: disabledDefaultExcludes,
             allowed_extensions: allowedExtensions,
             max_file_size_bytes: UInt64(max(1, maxFileSizeMB)) * 1024 * 1024
         )
@@ -129,6 +135,8 @@ extension BbamaSettings {
 
         hotkeyPreset = (try? c.decodeIfPresent(HotkeyPreset.self, forKey: .hotkeyPreset)) ?? d.hotkeyPreset
         extraExcludedDirs = (try? c.decodeIfPresent([String].self, forKey: .extraExcludedDirs)) ?? d.extraExcludedDirs
+        extraIncludedDirs = (try? c.decodeIfPresent([String].self, forKey: .extraIncludedDirs)) ?? d.extraIncludedDirs
+        disabledDefaultExcludes = (try? c.decodeIfPresent([String].self, forKey: .disabledDefaultExcludes)) ?? d.disabledDefaultExcludes
         allowedExtensions = (try? c.decodeIfPresent([String].self, forKey: .allowedExtensions)) ?? d.allowedExtensions
         maxFileSizeMB = (try? c.decodeIfPresent(Int.self, forKey: .maxFileSizeMB)) ?? d.maxFileSizeMB
         autoBuildCards = (try? c.decodeIfPresent(Bool.self, forKey: .autoBuildCards)) ?? d.autoBuildCards

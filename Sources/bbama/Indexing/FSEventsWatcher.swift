@@ -11,9 +11,14 @@ final class FSEventsWatcher: @unchecked Sendable {
     }
 
     func start(rootPath: String) {
-        stop()
+        start(rootPaths: [rootPath])
+    }
 
-        let pathsToWatch = [rootPath] as CFArray
+    func start(rootPaths: [String]) {
+        stop()
+        guard !rootPaths.isEmpty else { return }
+
+        let pathsToWatch = rootPaths as CFArray
         var context = FSEventStreamContext(
             version: 0,
             info: Unmanaged.passUnretained(self).toOpaque(),

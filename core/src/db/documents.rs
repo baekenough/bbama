@@ -6,7 +6,7 @@ use crate::models::{
     DocumentSummaryDto, EntityInput, ParseFailureInput, ParsedDocInput, PendingCardDoc,
     SaveMemoryCardsRequest, UpsertResult,
 };
-use crate::scanner::walker::hash_file_blake3;
+use crate::scanner::walker::{hash_file_blake3, is_dataless_metadata, placeholder_fingerprint};
 use crate::search::hangul::normalize_hangul_nfc;
 
 impl Database {
@@ -20,7 +20,12 @@ impl Database {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs_f64())
             .unwrap_or_else(now_unix);
-        let content_hash = hash_file_blake3(path)?;
+        // Never read a cloud placeholder (that downloads it): use a metadata fingerprint instead.
+        let content_hash = if is_dataless_metadata(&meta) {
+            placeholder_fingerprint(path, meta.len(), mtime)
+        } else {
+            hash_file_blake3(path)?
+        };
 
         let filename = normalize_hangul_nfc(
             path.file_name()

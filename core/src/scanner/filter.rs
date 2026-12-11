@@ -58,8 +58,14 @@ pub struct PathFilter {
 
 impl PathFilter {
     pub fn from_config(config: &ScanConfig) -> Self {
+        let disabled: HashSet<&str> = config
+            .disabled_default_excludes
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
         let excluded_dir_names: HashSet<String> = DEFAULT_EXCLUDED_DIR_NAMES
             .iter()
+            .filter(|name| !disabled.contains(**name))
             .map(|s| s.to_string())
             .collect();
 

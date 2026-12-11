@@ -53,7 +53,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the FFI surface, SQLite sch
    - On recent macOS the right-click route may not offer **Open**. In that case, try launching the app once, then go to System Settings → Privacy & Security and click **Open Anyway**.
 4. No separate Bun install is needed. bbama bundles the official Bun binary (needed for indexing HWP/PDF/Office documents) at `bbama.app/Contents/MacOS/bun`. In Settings, an empty Bun path means "use the bundled Bun"; setting a path to another executable Bun overrides it. If neither works, the app falls back to searching `/opt/homebrew/bin`, `/usr/local/bin`, `~/.bun/bin`, `~/.local/bin`, and `/usr/bin`, in that order.
 5. Optional, for AI search: install the `claude` or `codex` CLI and log in.
-6. Optional: grant Full Disk Access (System Settings → Privacy & Security → Full Disk Access) if you want the home folder fully indexed. If Full Disk Access was granted to 0.1.1 or earlier, it may need to be granted again after moving to 0.1.2, because macOS ties the permission to the app's code signature and 0.1.2 is the first Developer ID signed release.
+6. Optional: grant Full Disk Access (System Settings → Privacy & Security → Full Disk Access) if you want the home folder fully indexed. If Full Disk Access was granted to 0.1.1 or earlier, it may need to be granted again after moving to 0.1.2, because macOS ties the permission to the app's code signature and 0.1.2 is the first Developer ID signed release. Updates from 0.1.2 onward keep the permission, because those releases share the same Developer ID signature.
 
 ### Troubleshooting: 0.1.1 will not open after a drag install
 
@@ -124,6 +124,8 @@ BBAMA_NOTARY_PROFILE=<profile-name> \
 ```
 
 With an identity set, `build-app.sh` signs nested Mach-O files and the app with the hardened runtime and a secure timestamp (the bundled Bun keeps Oven's signature). When `BBAMA_NOTARY_PROFILE` is set, `build-dmg.sh` works in two stages. First it zips `dist/bbama.app` with `ditto -c -k --keepParent`, submits the zip with `notarytool submit --wait`, requires an Accepted result, and staples the ticket to `dist/bbama.app` (this step is skipped when the app already has a stapled ticket). A ticket stapled only to the DMG does not travel with an app dragged out of it, which is why the app is notarized and stapled first. Then it builds the DMG, signs it, submits it with `notarytool submit --wait`, requires an Accepted result, staples the DMG, and checks it with `spctl`. Its final verification step mounts the DMG and checks the app inside with `codesign --verify`, `stapler validate`, `spctl -a -t exec`, and `syspolicy_check distribution` (only where `syspolicy_check` exists). Setting `BBAMA_NOTARY_PROFILE` without a Developer ID identity is an error. Without these variables, nothing changes from the ad-hoc flow.
+
+Dev builds share the release app's bundle identifier (`com.sangyi.bbama`). If you run an ad-hoc signed dev build on a Mac where the release app is installed, macOS records the folder permissions (Desktop, Documents, Downloads) against the dev build's signature and replaces the release app's record, so the release app has to be granted again or its startup scan waits on a permission prompt. On such a Mac, also run `./scripts/build-app.sh` with `BBAMA_SIGN_IDENTITY` set to the Developer ID identity that signed the installed release app (notarization is not required), so both builds share the existing permissions; a certificate from a different team does not help.
 
 ## Usage
 

@@ -214,6 +214,7 @@ struct LauncherView: View {
         switch row {
         case .aiTrigger: return nil
         case .aiDocument: return "AI 자연어 추천"
+        case .webSearch: return "웹 검색"
         case .instant(let item):
             switch item {
             case .calculator: return "계산기"
@@ -583,6 +584,16 @@ private struct LauncherRowView: View {
                     .resizable()
                     .frame(width: 30, height: 30)
             }
+
+        case .webSearch:
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.blue.opacity(0.16))
+                    .frame(width: 30, height: 30)
+                Image(systemName: "globe")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.blue)
+            }
         }
     }
 
@@ -628,6 +639,11 @@ private struct LauncherRowView: View {
                     extBadge(ext)
                 }
             }
+
+        case .webSearch(let match):
+            Text("\(match.name)에서 ‘\(match.text)’ 검색")
+                .font(.system(size: 13.5, weight: .semibold))
+                .lineLimit(1)
         }
     }
 
@@ -687,6 +703,12 @@ private struct LauncherRowView: View {
                     }
                 }
             }
+
+        case .webSearch(let match):
+            Text("Enter를 눌러 브라우저에서 열기 · \(match.url.host ?? "")")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
     }
 
@@ -737,6 +759,15 @@ private struct LauncherRowView: View {
 
         case .instant(.document):
             EmptyView()
+
+        case .webSearch:
+            Text("웹 ↩")
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(.blue)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.blue.opacity(0.12))
+                .clipShape(Capsule())
         }
     }
 

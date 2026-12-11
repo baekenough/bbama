@@ -98,6 +98,8 @@ struct SettingsView: View {
                     .controlSize(.small)
                 }
             }
+
+            WebSearchSettingsSection(settingsStore: settingsStore)
         }
         .formStyle(.grouped)
     }

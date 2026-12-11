@@ -64,6 +64,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     /// Empty means "use the Bun bundled in the app" (falls back to a system Bun).
     var bunPath: String = ""
     var kordocWorkerPath: String = ""
+    /// Alfred-style launcher web search keywords ("n 검색어" → 네이버).
+    var webSearchKeywords: [WebSearchKeyword] = WebSearchKeyword.defaults
 
     var claudeSearchModel: String = "haiku"
     var claudeCardModel: String = "sonnet"
@@ -121,6 +123,7 @@ extension BbamaSettings {
         codexCLIPath = (try? c.decodeIfPresent(String.self, forKey: .codexCLIPath)) ?? d.codexCLIPath
         bunPath = (try? c.decodeIfPresent(String.self, forKey: .bunPath)) ?? d.bunPath
         kordocWorkerPath = (try? c.decodeIfPresent(String.self, forKey: .kordocWorkerPath)) ?? d.kordocWorkerPath
+        webSearchKeywords = (try? c.decodeIfPresent([WebSearchKeyword].self, forKey: .webSearchKeywords)) ?? d.webSearchKeywords
 
         claudeSearchModel = (try? c.decodeIfPresent(String.self, forKey: .claudeSearchModel)) ?? d.claudeSearchModel
         claudeCardModel = (try? c.decodeIfPresent(String.self, forKey: .claudeCardModel)) ?? d.claudeCardModel

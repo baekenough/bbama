@@ -519,5 +519,8 @@ mod tests {
         assert_eq!(run("1+1"), vec![("1+1".to_string(), "2".to_string())]);
         assert_eq!(run("1298000 한글")[0].1, "일금 일백이십구만팔천원정");
         assert!(run("견적서").is_empty());
+        // Upstream extension filters (0.1.5) show documents only, so money rows hide too.
+        assert!(run("1298000 부가세 .pdf").is_empty());
+        assert!(run("ext:xlsx 1298000 한글").is_empty());
     }
 }

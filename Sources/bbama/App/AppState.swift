@@ -59,7 +59,7 @@ final class AppState: ObservableObject {
     @Published var focusNonce: Int = 0
     @Published var rows: [LauncherRow] = []
     @Published var selectedIndex: Int = 0
-    /// Filter tokens recognized in the current query (`.pdf`, `최근7일`, `폴더:위탁`), shown as chips.
+    /// Date / folder filter tokens recognized in the current query (`최근7일`, `폴더:위탁`), shown as chips.
     @Published var activeSearchFilters: [SearchFilterChipDTO] = []
     @Published var isAISearching: Bool = false
     @Published var aiStatusText: String? = nil

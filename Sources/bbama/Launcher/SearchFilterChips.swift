@@ -1,14 +1,14 @@
 import SwiftUI
 
-/// One active launcher filter returned by the core (`.pdf`, `최근7일`, `폴더:위탁` …).
+/// One active date / folder filter returned by the core (`최근7일`, `폴더:위탁` …).
+/// Extension filters (`.pdf`) are shown by the launcher's own extension chips instead.
 struct SearchFilterChipDTO: Decodable, Sendable, Hashable {
-    /// `type` | `date` | `folder`
+    /// `date` | `folder`
     let kind: String
     let label: String
 
     var symbolName: String {
         switch kind {
-        case "type": return "doc"
         case "date": return "calendar"
         case "folder": return "folder"
         default: return "line.3.horizontal.decrease"
@@ -16,7 +16,7 @@ struct SearchFilterChipDTO: Decodable, Sendable, Hashable {
     }
 }
 
-/// Small chips shown above the results while filter tokens are in the query.
+/// Small chips shown above the results while date / folder filter tokens are in the query.
 struct SearchFilterChipsBar: View {
     let chips: [SearchFilterChipDTO]
 

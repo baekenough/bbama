@@ -15,14 +15,25 @@ pub fn instant_search(
 ) -> DbResult<InstantSearchResponse> {
     let started = Instant::now();
     let normalized_query = hangul::normalize_hangul_nfc(req.query.trim());
-    let query = normalized_query.as_str();
+    // Date / folder filters (`최근7일`, `폴더:위탁`) take a separate document-only path. Korean type keys
+    // (`엑셀:`) are rewritten into extension words for the filter below; other queries are untouched.
+    let parsed = filters::parse(&normalized_query, req.utc_offset_secs.unwrap_or(0), crate::db::now_unix());
+    if parsed.is_active() {
+        return filters::filtered_search(db, &parsed, req.limit.clamp(1, 30), started);
+    }
+    let normalized_query = parsed.rewritten.unwrap_or(normalized_query);
+    let (exts, rest_query) = split_ext_filters(&normalized_query);
+    let query = rest_query.as_str();
     let limit = req.limit.clamp(1, 30);
 
-    // Filter tokens (`.pdf`, `최근7일`, `폴더:위탁`) take a separate document-only path;
-    // queries without them continue below unchanged.
-    let parsed = filters::parse(query, req.utc_offset_secs.unwrap_or(0), crate::db::now_unix());
-    if parsed.is_active() {
-        return filters::filtered_search(db, &parsed, limit, started);
+    if !exts.is_empty() && query.is_empty() {
+        // Filter words only (`.pdf`): newest documents with those extensions.
+        return Ok(InstantSearchResponse {
+            items: recent_documents_by_ext(db, &exts, limit)?,
+            filters: Vec::new(),
+            suggest_ai: false,
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+        });
     }
 
     if query.is_empty() {
@@ -38,8 +49,13 @@ pub fn instant_search(
 
     let mut items: Vec<(f64, InstantItem)> = Vec::new();
 
-    // 1. Calculator
-    if let Some(res) = calculator::evaluate_expression(query) {
+    // 1. Calculator (documents only when an extension filter is present)
+    let calc = if exts.is_empty() {
+        calculator::evaluate_expression(query)
+    } else {
+        None
+    };
+    if let Some(res) = calc {
         items.push((
             2000.0,
             InstantItem::Calculator {
@@ -51,7 +67,8 @@ pub fn instant_search(
     }
 
     // 2. App launcher fuzzy matching (including Korean choseong)
-    for app in &req.apps {
+    let apps: &[crate::models::AppEntryInput] = if exts.is_empty() { &req.apps } else { &[] };
+    for app in apps {
         let name_score = hangul::fuzzy_score(query, &app.name);
         let loc_score = app
             .localized_name
@@ -79,7 +96,7 @@ pub fn instant_search(
     }
 
     // 3. Document search: FTS5 (trigram) + short-token LIKE + Graph boost
-    let doc_hits = search_documents_hybrid(db, query, limit)?;
+    let doc_hits = search_documents_hybrid_filtered(db, query, limit, &exts)?;
     for (score, item) in doc_hits {
         items.push((score, item));
     }
@@ -134,11 +151,117 @@ fn recent_documents(db: &Database, limit: usize) -> DbResult<Vec<InstantItem>> {
     Ok(out)
 }
 
+/// Most recently modified documents whose extension is in `exts` (already validated by `split_ext_filters`).
+fn recent_documents_by_ext(db: &Database, exts: &[String], limit: usize) -> DbResult<Vec<InstantItem>> {
+    let sql = format!(
+        "SELECT d.id, d.path, d.filename, d.folder_path, d.ext, d.mtime,
+                mc.one_line_summary, d.preview_text
+         FROM documents d
+         LEFT JOIN memory_cards mc ON mc.doc_id = d.id
+         WHERE d.parse_status = 'ok' AND d.ext IN ({})
+         ORDER BY d.mtime DESC, d.id DESC
+         LIMIT ?1",
+        ext_in_list(exts)
+    );
+    let mut stmt = db.conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![limit as i64], |r| {
+        Ok(InstantItem::Document {
+            doc_id: r.get(0)?,
+            path: r.get(1)?,
+            filename: r.get(2)?,
+            folder_path: r.get(3)?,
+            ext: r.get(4)?,
+            mtime: r.get(5)?,
+            summary: r.get(6)?,
+            snippet: r.get(7)?,
+            score: 100.0,
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// SQL list body for `ext IN (...)`. Safe to inline: `split_ext_filters` only yields 1-10 ASCII alphanumerics,
+/// and anything else is dropped here as a second line of defence.
+fn ext_in_list(exts: &[String]) -> String {
+    exts.iter()
+        .filter(|e| is_valid_ext(e))
+        .map(|e| format!("'{e}'"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// 1-10 ASCII alphanumerics with at least one letter: `.mp3` / `.7z` are extensions, `.5` is a number.
+fn is_valid_ext(ext: &str) -> bool {
+    (1..=10).contains(&ext.len())
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        && ext.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+/// Separates extension-filter words from the search text.
+///
+/// A whitespace-separated word is a filter when it is `.<ext>` or `ext:<ext>` (prefix and ext case-insensitive,
+/// ext = 1-10 ASCII alphanumerics). Returns the lowercased, de-duplicated extensions (first-seen order) and the
+/// remaining words joined by single spaces. Dots inside a longer token (`img.shields.io`) never form a filter.
+pub fn split_ext_filters(query: &str) -> (Vec<String>, String) {
+    let mut exts: Vec<String> = Vec::new();
+    let mut rest: Vec<&str> = Vec::new();
+    for word in query.split_whitespace() {
+        let lower = word.to_ascii_lowercase();
+        let candidate = lower
+            .strip_prefix("ext:")
+            .or_else(|| lower.strip_prefix('.'))
+            .filter(|e| is_valid_ext(e));
+        match candidate {
+            Some(ext) => {
+                if !exts.iter().any(|e| e == ext) {
+                    exts.push(ext.to_string());
+                }
+            }
+            None => rest.push(word),
+        }
+    }
+    (exts, rest.join(" "))
+}
+
 pub fn search_documents_hybrid(
     db: &Database,
     query: &str,
     limit: usize,
 ) -> DbResult<Vec<(f64, InstantItem)>> {
+    search_documents_hybrid_filtered(db, query, limit, &[])
+}
+
+/// `search_documents_hybrid` restricted to documents whose `ext` is in `exts` (empty = no restriction).
+/// The restriction is applied inside every candidate query so per-stage LIMITs never starve the filtered set.
+pub fn search_documents_hybrid_filtered(
+    db: &Database,
+    query: &str,
+    limit: usize,
+    exts: &[String],
+) -> DbResult<Vec<(f64, InstantItem)>> {
+    let ext_list = ext_in_list(exts);
+    let filtered = !ext_list.is_empty();
+    // Clause fragments; empty strings when no filter, so the unfiltered SQL stays byte-identical in effect.
+    let fts_ext = if filtered {
+        format!("AND doc_id IN (SELECT id FROM documents WHERE ext IN ({ext_list}))")
+    } else {
+        String::new()
+    };
+    let d_ext = if filtered {
+        format!("AND d.ext IN ({ext_list})")
+    } else {
+        String::new()
+    };
+    let plain_ext = if filtered {
+        format!("AND ext IN ({ext_list})")
+    } else {
+        String::new()
+    };
+
     let query = hangul::normalize_hangul_nfc(query);
     let query = query.as_str();
     let tokens = extract_query_tokens(query);
@@ -158,14 +281,14 @@ pub fn search_documents_hybrid(
     if !fts_tokens.is_empty() {
         let fts_query = fts_tokens.join(" OR ");
         // bm25 returns negative values (more negative = better match)
-        let mut stmt = db.conn.prepare(
+        let mut stmt = db.conn.prepare(&format!(
             "SELECT doc_id,
                     -bm25(docs_fts, 10.0, 6.0, 5.0, 8.0, 8.0, 6.0, 1.5) AS rank
              FROM docs_fts
-             WHERE docs_fts MATCH ?1
+             WHERE docs_fts MATCH ?1 {fts_ext}
              ORDER BY rank DESC
-             LIMIT ?2",
-        )?;
+             LIMIT ?2"
+        ))?;
         if let Ok(rows) = stmt.query_map(params![fts_query, (limit * 3) as i64], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?))
         }) {
@@ -184,13 +307,13 @@ pub fn search_documents_hybrid(
     let is_single_identical_token = tokens.len() == 1 && tokens[0] == phrase;
     if phrase.chars().count() >= 3 && !is_single_identical_token {
         let fts_phrase = format!("\"{}\"", phrase.replace('"', ""));
-        let mut stmt = db.conn.prepare(
+        let mut stmt = db.conn.prepare(&format!(
             "SELECT doc_id
              FROM docs_fts
-             WHERE docs_fts MATCH ?1
+             WHERE docs_fts MATCH ?1 {fts_ext}
              ORDER BY bm25(docs_fts, 10.0, 6.0, 5.0, 8.0, 8.0, 6.0, 1.5)
-             LIMIT ?2",
-        )?;
+             LIMIT ?2"
+        ))?;
         if let Ok(rows) = stmt.query_map(params![fts_phrase, (limit * 3).max(50) as i64], |r| {
             r.get::<_, i64>(0)
         }) {
@@ -201,11 +324,11 @@ pub fn search_documents_hybrid(
     }
 
     // 3b. Short token (1-2 chars) & filename/summary LIKE fallback (also handles 2-char Korean nouns like "예산", "계약")
-    let mut like_stmt = db.conn.prepare(
+    let mut like_stmt = db.conn.prepare(&format!(
         "SELECT d.id, d.filename, d.folder_path, COALESCE(mc.one_line_summary, ''), COALESCE(mc.colloquial_tags, '')
          FROM documents d
          LEFT JOIN memory_cards mc ON mc.doc_id = d.id
-         WHERE d.parse_status = 'ok'
+         WHERE d.parse_status = 'ok' {d_ext}
            AND (
              LOWER(d.filename) LIKE ?1
              OR LOWER(d.folder_path) LIKE ?1
@@ -213,8 +336,8 @@ pub fn search_documents_hybrid(
              OR LOWER(COALESCE(mc.one_line_summary, '')) LIKE ?1
              OR LOWER(COALESCE(mc.colloquial_tags, '')) LIKE ?1
            )
-         LIMIT 40",
-    )?;
+         LIMIT 40"
+    ))?;
 
     for token in &tokens {
         if token.chars().count() < 2 {
@@ -253,15 +376,15 @@ pub fn search_documents_hybrid(
     // 3b'. 2-char tokens also LIKE-scan the body: the trigram tokenizer in 3a cannot match strings < 3 chars.
     // ORDER BY count DESC, mtime DESC: a query with no body match already full-scans (~75 ms), so sorting does not
     // raise the worst case, while plain LIMIT 40 would return rowid order and favor the oldest-indexed docs.
-    let mut body_stmt = db.conn.prepare(
+    let mut body_stmt = db.conn.prepare(&format!(
         "SELECT d.id,
                 (length(f.body_text) - length(replace(f.body_text, ?1, ''))) / length(?1)
          FROM docs_fts f
          JOIN documents d ON d.id = f.doc_id
-         WHERE d.parse_status = 'ok' AND f.body_text LIKE ?2 ESCAPE '\\'
+         WHERE d.parse_status = 'ok' {d_ext} AND f.body_text LIKE ?2 ESCAPE '\\'
          ORDER BY 2 DESC, d.mtime DESC
-         LIMIT 40",
-    )?;
+         LIMIT 40"
+    ))?;
     // Only words the user typed on their own: `io` inside `img.shields.io/badge/...` is a fragment, not a word.
     let standalone = standalone_tokens(query);
     for token in tokens
@@ -284,9 +407,9 @@ pub fn search_documents_hybrid(
     // 3c. Choseong filename match (e.g. "ㄱㅈㅅ" -> "견적서.hwpx")
     let trimmed_chars: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
     if !trimmed_chars.is_empty() && trimmed_chars.iter().all(|c| hangul::is_choseong_char(*c)) {
-        let mut fname_stmt = db.conn.prepare(
-            "SELECT id, filename FROM documents WHERE parse_status = 'ok'",
-        )?;
+        let mut fname_stmt = db.conn.prepare(&format!(
+            "SELECT id, filename FROM documents WHERE parse_status = 'ok' {plain_ext}"
+        ))?;
         if let Ok(rows) = fname_stmt.query_map([], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         }) {
@@ -300,7 +423,19 @@ pub fn search_documents_hybrid(
     }
 
     // 3d. Graph boost
+    let mut ext_check = if filtered {
+        Some(db.conn.prepare(&format!(
+            "SELECT 1 FROM documents WHERE id = ?1 {plain_ext}"
+        ))?)
+    } else {
+        None
+    };
     for (doc_id, gscore) in graph::find_graph_candidate_docs(db, &tokens, 25)? {
+        if let Some(stmt) = ext_check.as_mut()
+            && !stmt.exists(params![doc_id])?
+        {
+            continue;
+        }
         *scores.entry(doc_id).or_insert(0.0) += gscore * 80.0;
     }
 
@@ -650,6 +785,207 @@ mod tests {
             assert_eq!(hybrid_ids(&db, "계약", 3), expected, "doc_id desc tie-break, run {run}");
         }
 
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    /// Indexes one `.txt` file per `(file stem, ext, body, mtime)` and rewrites `documents.ext` / `mtime`,
+    /// so fixtures can carry any extension without needing a parser for it.
+    fn ext_fixture(
+        tag: &str,
+        docs: &[(&str, &str, &str, f64)],
+    ) -> (Database, Vec<i64>, std::path::PathBuf) {
+        let files: Vec<(String, String)> = docs
+            .iter()
+            .map(|(stem, _, body, _)| (format!("{stem}.txt"), (*body).to_string()))
+            .collect();
+        let (db, ids, dir) = index_fixture(tag, &files);
+        for (id, (_, ext, _, mtime)) in ids.iter().zip(docs) {
+            db.conn
+                .execute(
+                    "UPDATE documents SET ext = ?1, mtime = ?2 WHERE id = ?3",
+                    params![ext, mtime, id],
+                )
+                .unwrap();
+        }
+        (db, ids, dir)
+    }
+
+    fn search_items(db: &Database, query: &str, apps: Vec<crate::models::AppEntryInput>) -> Vec<InstantItem> {
+        instant_search(
+            db,
+            &InstantSearchRequest {
+                query: query.to_string(),
+                utc_offset_secs: None,
+                apps,
+                limit: 10,
+            },
+        )
+        .unwrap()
+        .items
+    }
+
+    fn doc_ids(items: &[InstantItem]) -> Vec<i64> {
+        items
+            .iter()
+            .filter_map(|it| match it {
+                InstantItem::Document { doc_id, .. } => Some(*doc_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dot_ext_filter_restricts_results_to_that_extension() {
+        let (db, ids, tmp_dir) = ext_fixture(
+            "ext_dot",
+            &[
+                ("report_a", "pdf", "계약 조항 검토 결과", 1_000_000.0),
+                ("report_b", "docx", "계약 조항 검토 결과", 1_000_000.0),
+                ("report_c", "pdf", "점심 메뉴", 1_000_000.0),
+            ],
+        );
+        let (pdf_match, docx_match, pdf_other) = (ids[0], ids[1], ids[2]);
+
+        let hits = doc_ids(&search_items(&db, ".pdf 계약", vec![]));
+        assert_eq!(hits, vec![pdf_match], "only the pdf containing 계약; hits={hits:?}");
+        assert!(!hits.contains(&docx_match) && !hits.contains(&pdf_other));
+
+        // Without the filter both 계약 documents match (sanity check on the fixture).
+        let plain = doc_ids(&search_items(&db, "계약", vec![]));
+        assert!(plain.contains(&pdf_match) && plain.contains(&docx_match), "plain={plain:?}");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn ext_prefix_alone_lists_that_extension_by_mtime_desc() {
+        let (db, ids, tmp_dir) = ext_fixture(
+            "ext_only",
+            &[
+                ("old", "hwpx", "첫 번째", 1_000_001.0),
+                ("newest", "hwpx", "두 번째", 1_000_009.0),
+                ("middle", "hwpx", "세 번째", 1_000_005.0),
+                ("other", "pdf", "네 번째", 1_000_020.0),
+            ],
+        );
+
+        for q in ["ext:HWPX", "ext:hwpx", ".HwPx"] {
+            let hits = doc_ids(&search_items(&db, q, vec![]));
+            assert_eq!(hits, vec![ids[1], ids[2], ids[0]], "query {q}: hwpx by mtime desc; hits={hits:?}");
+        }
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn multiple_ext_filters_are_or_ed() {
+        let (db, ids, tmp_dir) = ext_fixture(
+            "ext_or",
+            &[
+                ("a", "hwp", "분기 보고 자료", 1_000_000.0),
+                ("b", "hwpx", "분기 보고 자료", 1_000_000.0),
+                ("c", "pdf", "분기 보고 자료", 1_000_000.0),
+                ("d", "hwp", "점심 메뉴", 1_000_000.0),
+            ],
+        );
+
+        let hits = doc_ids(&search_items(&db, ".hwp .hwpx 보고", vec![]));
+        assert!(hits.contains(&ids[0]) && hits.contains(&ids[1]), "hwp and hwpx matches; hits={hits:?}");
+        assert!(!hits.contains(&ids[2]), "pdf must be excluded; hits={hits:?}");
+        assert!(!hits.contains(&ids[3]), "non-matching hwp must be excluded; hits={hits:?}");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn dotted_url_token_is_not_an_ext_filter() {
+        // `img.shields.io/badge/Kubernetes` and `a.b` style words contain dots but are not `.ext` words.
+        let (db, ids, tmp_dir) = index_fixture("ext_url", &url_fixture());
+        let hits = doc_ids(&search_items(&db, URL_QUERY, vec![]));
+        assert_eq!(hits.first(), Some(&ids[0]), "URL query unchanged; hits={hits:?}");
+
+        // Over-long or non-alphanumeric extensions are plain words, not filters.
+        let (db2, ids2, tmp2) = ext_fixture(
+            "ext_nofilter",
+            &[("x", "pdf", "notes.verylongextension 기록", 1_000_000.0)],
+        );
+        let hits2 = doc_ids(&search_items(&db2, ".verylongextension 기록", vec![]));
+        assert_eq!(hits2, vec![ids2[0]], "11+ char word is a search term; hits={hits2:?}");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let _ = fs::remove_dir_all(&tmp2);
+    }
+
+    #[test]
+    fn apps_and_calculator_are_hidden_when_an_ext_filter_is_present() {
+        let (db, ids, tmp_dir) = ext_fixture(
+            "ext_apps",
+            &[("calc_doc", "pdf", "계산기 사용법 안내", 1_000_000.0)],
+        );
+        let apps = vec![crate::models::AppEntryInput {
+            name: "계산기".to_string(),
+            localized_name: None,
+            path: "/Applications/Calculator.app".to_string(),
+            bundle_id: "com.apple.calculator".to_string(),
+            launch_count: 5,
+        }];
+
+        // Without the filter the app is offered (sanity check).
+        let plain = search_items(&db, "계산기", apps.clone());
+        assert!(plain.iter().any(|it| matches!(it, InstantItem::App { .. })), "plain={plain:?}");
+
+        let filtered = search_items(&db, ".pdf 계산기", apps.clone());
+        assert!(
+            filtered.iter().all(|it| matches!(it, InstantItem::Document { .. })),
+            "documents only; items={filtered:?}"
+        );
+        assert_eq!(doc_ids(&filtered), vec![ids[0]]);
+
+        // Filter-only query also returns no apps, and `.pdf 1+2` must not produce a calculator row.
+        let only = search_items(&db, ".pdf", apps.clone());
+        assert!(only.iter().all(|it| matches!(it, InstantItem::Document { .. })), "only={only:?}");
+        let calc = search_items(&db, ".pdf 1+2", apps);
+        assert!(calc.iter().all(|it| !matches!(it, InstantItem::Calculator { .. })), "calc={calc:?}");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn split_ext_filters_syntax_rules() {
+        let s = |q: &str| split_ext_filters(q);
+        assert_eq!(s(".pdf 계약"), (vec!["pdf".to_string()], "계약".to_string()));
+        assert_eq!(s("EXT:HWPX 보고"), (vec!["hwpx".to_string()], "보고".to_string()));
+        assert_eq!(
+            s("보고 .hwp ext:hwpx .HWP"),
+            (vec!["hwp".to_string(), "hwpx".to_string()], "보고".to_string())
+        );
+        // Not filters: bare dot / prefix, non-alphanumeric, too long, dots inside a longer token.
+        for q in [".", "ext:", ".a-b", ".한글", ".abcdefghijk", "img.shields.io", "a.pdf", "ext:pdf.x", "..pdf"] {
+            assert_eq!(s(q), (vec![], q.to_string()), "query {q:?} must stay a plain term");
+        }
+        // 10 alphanumerics is the upper bound.
+        assert_eq!(s(".abcdefghij").0, vec!["abcdefghij".to_string()]);
+        // An extension needs at least one ASCII letter: digits-only words (`.5`, `ext:123`) stay plain terms.
+        for q in [".5", "ext:123", ".2024"] {
+            assert_eq!(s(q), (vec![], q.to_string()), "query {q:?} must stay a plain term");
+        }
+        assert_eq!(s(".mp3 .7z .PDF").0, vec!["mp3".to_string(), "7z".to_string(), "pdf".to_string()]);
+    }
+
+    #[test]
+    fn ext_filter_is_not_starved_by_other_extensions_filling_the_candidate_limits() {
+        // 60 newer docx files match 계약 far better than the single old pdf; the filter must still surface the pdf.
+        let mut docs: Vec<(String, &str, &str, f64)> = (0..60)
+            .map(|i| (format!("many_{i}"), "docx", "계약 계약 계약 조항 검토", 2_000_000.0 + i as f64))
+            .collect();
+        docs.push(("lone_pdf".to_string(), "pdf", "계약 조항", 1_000_000.0));
+        let refs: Vec<(&str, &str, &str, f64)> =
+            docs.iter().map(|(a, b, c, d)| (a.as_str(), *b, *c, *d)).collect();
+        let (db, ids, tmp_dir) = ext_fixture("ext_starve", &refs);
+
+        let hits = doc_ids(&search_items(&db, ".pdf 계약", vec![]));
+        assert_eq!(hits, vec![*ids.last().unwrap()], "hits={hits:?}");
+        // 2-char body path and filename LIKE path (3b/3b') are covered by the same query ("계약" is 2 chars).
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

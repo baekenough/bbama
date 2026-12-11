@@ -1,21 +1,24 @@
-//! Launcher filter tokens for instant search.
+//! Date and folder filter tokens for instant search, on top of the extension filter (`.pdf`, `ext:pdf`)
+//! that instant search already understands.
 //!
-//! A query such as `.pdf 견적서 최근7일 폴더:위탁` is split into filters (file type, modified date,
-//! folder) and the remaining words (`견적서`), which go through the normal hybrid search. Only explicit
-//! forms count as filters, so a plain word like `pdf` or `2026년` keeps working as a search word:
+//! A query such as `.pdf 견적서 최근7일 폴더:위탁` is split into date / folder filters and the remaining
+//! words (`.pdf 견적서`). Extension words are left in place and resolved by
+//! [`instant::split_ext_filters`], so there is a single extension syntax (and the launcher's extension
+//! chips keep working). Only explicit forms count as filters, so a plain word like `pdf` or `2026년`
+//! keeps working as a search word:
 //!
-//! - Type: `.pdf` (exact extension), `ext:xlsx,pdf` / `type:` / `형식:` / `종류:` / `확장자:`,
-//!   or an alias used as a key: `pdf:`, `엑셀:`, `한글:`, `워드:`, `피피티:` (text may follow the colon,
-//!   e.g. `pdf:견적서`). Several type filters are combined with OR.
-//! - Date (file modified time, local calendar): `오늘`, `어제`, `이번주`, `지난주`, `이번달`, `지난달`,
-//!   `올해`, `작년`, `최근7일` / `최근 7일` / `최근2주` / `최근3개월` / `최근1년`, and with a
+//! - Date (file modified time, local calendar): `오늘`, `어제`, `그저께`, `이번주`, `지난주`, `이번달`,
+//!   `지난달`, `올해`, `작년`, `최근7일` / `최근 7일` / `최근2주` / `최근3개월` / `최근1년`, and with a
 //!   `날짜:` / `기간:` / `date:` key also absolute values: `날짜:2026`, `날짜:2026-11`,
 //!   `날짜:2026년11월`, `날짜:11월` (this year), `날짜:2026-11-03`. Several date filters intersect.
 //! - Folder: `폴더:위탁`, `folder:`, `in:`, `위치:`, `경로:`; quote names with spaces
 //!   (`폴더:"마켓 상품"`). Matched as a substring of the folder path; several folders must all match.
+//! - Korean type keys are shorthands that expand into extension words: `엑셀:` → `.xlsx .xls`,
+//!   `한글:` → `.hwp .hwpx`, `워드:`, `피피티:`, `피디에프:`/`pdf:`, `텍스트:`, `마크다운:`, and
+//!   `형식:엑셀,pdf` (text may follow the colon, e.g. `pdf:견적서`). Groups match the launcher chips.
 //!
-//! Queries without any filter token are not touched at all (`ParsedQuery::is_active` is false and
-//! instant search runs exactly as before).
+//! Queries without any of these tokens are not touched at all: `ParsedQuery::is_active` is false,
+//! `rewritten` is `None`, and instant search runs exactly as before.
 
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
@@ -30,23 +33,27 @@ const KNOWN_EXTS: &[&str] = &[
     "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "csv", "rtf",
 ];
 
-const TYPE_KEYS: &[&str] = &["ext", "type", "형식", "종류", "확장자"];
+/// Keys whose value is a type list (`형식:엑셀,pdf`). `ext:` is the core extension syntax and stays untouched.
+const TYPE_KEYS: &[&str] = &["형식", "종류", "확장자"];
 const DATE_KEYS: &[&str] = &["날짜", "기간", "date", "수정일"];
 const FOLDER_KEYS: &[&str] = &["폴더", "folder", "in", "위치", "경로"];
 
 /// One active filter, shown as a chip above the launcher results.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FilterChip {
-    /// `type` | `date` | `folder`
+    /// `date` | `folder` (extension filters have their own chips in the launcher)
     pub kind: String,
     pub label: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ParsedQuery {
-    /// Remaining search words (filter tokens removed), joined by single spaces.
+    /// Remaining search words (date / folder tokens removed, Korean type keys expanded into `.ext`
+    /// words), joined by single spaces. Extension words are resolved later by `split_ext_filters`.
     pub text: String,
-    /// Allowed extensions (lowercase). Empty = any.
+    /// `Some(text)` when only Korean type keys were found: the query to hand to the normal search.
+    pub rewritten: Option<String>,
+    /// Allowed extensions (lowercase), filled from `text` by [`filtered_search`]. Empty = any.
     pub exts: Vec<String>,
     /// Inclusive lower bound on `mtime` (unix seconds).
     pub since: Option<f64>,
@@ -91,7 +98,7 @@ pub fn parse(query: &str, utc_offset_secs: i64, now: f64) -> ParsedQuery {
 
     let mut out = ParsedQuery::default();
     let mut text: Vec<String> = Vec::new();
-    let mut type_labels: Vec<String> = Vec::new();
+    let mut expanded_type_key = false;
     let mut date_labels: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -109,19 +116,16 @@ pub fn parse(query: &str, utc_offset_secs: i64, now: f64) -> ParsedQuery {
             continue;
         }
 
-        if let Some((exts, label)) = parse_dot_ext(tok) {
-            add_exts(&mut out.exts, &exts);
-            type_labels.push(label);
-        } else if let Some((range, label)) = parse_relative_word(tok, today) {
+        if let Some((range, label)) = parse_relative_word(tok, today) {
             push_date(&mut out, range, utc_offset_secs);
             date_labels.push(label);
         } else if let Some((key, value)) = split_key_value(tok) {
             let key_l = key.to_lowercase();
             if TYPE_KEYS.contains(&key_l.as_str()) {
                 match parse_type_list(&value) {
-                    Some((exts, label)) => {
-                        add_exts(&mut out.exts, &exts);
-                        type_labels.push(label);
+                    Some(exts) => {
+                        text.extend(exts.iter().map(|e| format!(".{e}")));
+                        expanded_type_key = true;
                     }
                     None => text.push(tok.to_string()),
                 }
@@ -141,10 +145,10 @@ pub fn parse(query: &str, utc_offset_secs: i64, now: f64) -> ParsedQuery {
                     out.folders.push(v.to_lowercase());
                     out.chips.push(FilterChip { kind: "folder".into(), label: format!("폴더: {v}") });
                 }
-            } else if let Some((exts, label)) = type_alias(&key_l) {
-                // `pdf:` or `pdf:견적서` — alias as key, optional search text after the colon.
-                add_exts(&mut out.exts, &exts);
-                type_labels.push(label);
+            } else if let Some(exts) = type_alias(&key_l) {
+                // `엑셀:` or `pdf:견적서` — alias as key, optional search text after the colon.
+                text.extend(exts.iter().map(|e| format!(".{e}")));
+                expanded_type_key = true;
                 let rest = value.trim();
                 if !rest.is_empty() {
                     text.push(rest.to_string());
@@ -158,16 +162,14 @@ pub fn parse(query: &str, utc_offset_secs: i64, now: f64) -> ParsedQuery {
         i += 1;
     }
 
-    if !type_labels.is_empty() {
-        dedup_keep_order(&mut type_labels);
-        out.chips.insert(0, FilterChip { kind: "type".into(), label: format!("형식: {}", type_labels.join(", ")) });
-    }
     if !date_labels.is_empty() {
         dedup_keep_order(&mut date_labels);
-        let pos = if type_labels.is_empty() { 0 } else { 1 };
-        out.chips.insert(pos, FilterChip { kind: "date".into(), label: date_labels.join(" · ") });
+        out.chips.insert(0, FilterChip { kind: "date".into(), label: date_labels.join(" · ") });
     }
     out.text = text.join(" ");
+    if expanded_type_key && !out.is_active() {
+        out.rewritten = Some(out.text.clone());
+    }
     out
 }
 
@@ -179,7 +181,10 @@ pub fn filtered_search(
     limit: usize,
     started: std::time::Instant,
 ) -> DbResult<InstantSearchResponse> {
-    let text = parsed.text.trim();
+    // Extension words (`.pdf`, `ext:pdf`, expanded `엑셀:`) use the core extension filter syntax.
+    let (exts, rest) = instant::split_ext_filters(&parsed.text);
+    let parsed = &ParsedQuery { exts, ..parsed.clone() };
+    let text = rest.trim();
     let tokens = instant::extract_query_tokens(text);
 
     let items = if text.is_empty() || tokens.is_empty() {
@@ -259,7 +264,7 @@ fn search_with_filters(
     // 1. Normal hybrid ranking over a wider pool, keeping only hits that pass the filters.
     let mut ranked: Vec<(f64, f64, i64, InstantItem)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for (score, item) in instant::search_documents_hybrid(db, text, 60)? {
+    for (score, item) in instant::search_documents_hybrid_filtered(db, text, 60, &parsed.exts)? {
         if let InstantItem::Document { doc_id, ext, mtime, folder_path, .. } = &item
             && parsed.matches(ext, *mtime, folder_path)
             && seen.insert(*doc_id)
@@ -376,49 +381,38 @@ fn split_key_value(tok: &str) -> Option<(String, String)> {
     Some((key.to_string(), value))
 }
 
-fn parse_dot_ext(tok: &str) -> Option<(Vec<String>, String)> {
-    let ext = tok.strip_prefix('.')?.to_lowercase();
-    if KNOWN_EXTS.contains(&ext.as_str()) {
-        Some((vec![ext.clone()], ext.to_uppercase()))
-    } else {
-        None
-    }
-}
-
-/// Group aliases first (`hwp` → hwp+hwpx), then exact known extensions.
-fn type_alias(word: &str) -> Option<(Vec<String>, String)> {
+/// Type alias → extensions, grouped like the launcher's extension chips (`hwp` → hwp+hwpx), then
+/// exact known extensions (`xlsx:`).
+fn type_alias(word: &str) -> Option<Vec<String>> {
     let w = word.trim().to_lowercase();
-    let group: Option<(&[&str], &str)> = match w.as_str() {
-        "pdf" | "피디에프" => Some((&["pdf"], "PDF")),
-        "hwp" | "한글" | "한글문서" | "아래아한글" | "한컴" => Some((&["hwp", "hwpx"], "한글")),
-        "excel" | "엑셀" => Some((&["xlsx", "xls", "csv"], "엑셀")),
-        "word" | "워드" => Some((&["docx", "doc", "rtf"], "워드")),
-        "ppt" | "powerpoint" | "피피티" | "파워포인트" | "ppt파일" => Some((&["pptx", "ppt"], "PPT")),
-        "text" | "텍스트" => Some((&["txt", "md"], "텍스트")),
-        "markdown" | "마크다운" => Some((&["md"], "MD")),
+    let group: Option<&[&str]> = match w.as_str() {
+        "pdf" | "피디에프" => Some(&["pdf"]),
+        "hwp" | "한글" | "한글문서" | "아래아한글" | "한컴" => Some(&["hwp", "hwpx"]),
+        "excel" | "엑셀" => Some(&["xlsx", "xls"]),
+        "word" | "워드" => Some(&["docx", "doc"]),
+        "ppt" | "powerpoint" | "피피티" | "파워포인트" => Some(&["pptx", "ppt"]),
+        "text" | "텍스트" => Some(&["txt"]),
+        "markdown" | "마크다운" => Some(&["md"]),
         _ => None,
     };
-    if let Some((exts, label)) = group {
-        return Some((exts.iter().map(|s| s.to_string()).collect(), label.to_string()));
+    if let Some(exts) = group {
+        return Some(exts.iter().map(|s| s.to_string()).collect());
     }
     if KNOWN_EXTS.contains(&w.as_str()) {
-        return Some((vec![w.clone()], w.to_uppercase()));
+        return Some(vec![w]);
     }
     None
 }
 
-fn parse_type_list(value: &str) -> Option<(Vec<String>, String)> {
+fn parse_type_list(value: &str) -> Option<Vec<String>> {
     let mut exts = Vec::new();
-    let mut labels = Vec::new();
     for part in value.split([',', '/', '|']).map(|p| p.trim().trim_start_matches('.')) {
         if part.is_empty() {
             continue;
         }
-        let (e, l) = type_alias(part)?;
-        add_exts(&mut exts, &e);
-        labels.push(l);
+        add_exts(&mut exts, &type_alias(part)?);
     }
-    if exts.is_empty() { None } else { Some((exts, labels.join(", "))) }
+    if exts.is_empty() { None } else { Some(exts) }
 }
 
 fn add_exts(dst: &mut Vec<String>, src: &[String]) {
@@ -623,23 +617,34 @@ mod tests {
     }
 
     #[test]
-    fn type_filters() {
-        let q = p(".pdf 견적서");
-        assert_eq!(q.exts, vec!["pdf"]);
-        assert_eq!(q.text, "견적서");
-        assert_eq!(q.chips[0], FilterChip { kind: "type".into(), label: "형식: PDF".into() });
-
-        assert_eq!(p("ext:xlsx,pdf").exts, vec!["xlsx", "pdf"]);
-        assert_eq!(p("형식:엑셀").exts, vec!["xlsx", "xls", "csv"]);
-        assert_eq!(p("한글: 계약").exts, vec!["hwp", "hwpx"]);
-        let q = p("pdf:견적서");
-        assert_eq!((q.exts.clone(), q.text.as_str()), (vec!["pdf".to_string()], "견적서"));
-        let q = p("워드: .pdf 보고서");
-        assert_eq!(q.exts, vec!["docx", "doc", "rtf", "pdf"]);
+    fn extension_words_are_left_to_the_core_filter() {
+        // `.pdf` / `ext:pdf` belong to instant search's own extension filter: untouched here.
+        for q in [".pdf 견적서", "ext:pdf", ".HWPX", "ext:xlsx 정산"] {
+            let parsed = p(q);
+            assert!(!parsed.is_active() && parsed.rewritten.is_none(), "{q}");
+        }
+        let q = p(".pdf 최근7일 견적서");
+        assert_eq!(q.text, ".pdf 견적서");
         assert_eq!(q.chips.len(), 1);
-        assert_eq!(q.chips[0].label, "형식: 워드, PDF");
-        assert_eq!(p(".HWPX").exts, vec!["hwpx"]);
-        assert_eq!(p("PPT:").exts, vec!["pptx", "ppt"]);
+        assert_eq!(q.chips[0].kind, "date");
+    }
+
+    #[test]
+    fn korean_type_keys_expand_into_extension_words() {
+        assert_eq!(p("엑셀: 정산").rewritten.as_deref(), Some(".xlsx .xls 정산"));
+        assert_eq!(p("형식:엑셀,pdf").rewritten.as_deref(), Some(".xlsx .xls .pdf"));
+        assert_eq!(p("한글: 계약").rewritten.as_deref(), Some(".hwp .hwpx 계약"));
+        assert_eq!(p("pdf:견적서").rewritten.as_deref(), Some(".pdf 견적서"));
+        assert_eq!(p("PPT:").rewritten.as_deref(), Some(".pptx .ppt"));
+        assert_eq!(p("워드: .pdf 보고서").rewritten.as_deref(), Some(".docx .doc .pdf 보고서"));
+        // The expanded words are what the core extension filter reads.
+        let (exts, rest) = instant::split_ext_filters(p("엑셀: 정산").rewritten.as_deref().unwrap());
+        assert_eq!((exts, rest.as_str()), (vec!["xlsx".to_string(), "xls".to_string()], "정산"));
+        // With a date / folder filter the expansion stays in `text` for the filtered path.
+        let q = p("엑셀: 정산 최근3개월");
+        assert!(q.is_active() && q.rewritten.is_none());
+        assert_eq!(q.text, ".xlsx .xls 정산");
+        assert!(p("형식:zip").rewritten.is_none());
     }
 
     #[test]
@@ -728,13 +733,13 @@ mod tests {
             .collect();
         for q in [nfd.to_string(), decomposed] {
             let kinds: Vec<_> = p(&q).chips.iter().map(|c| c.kind.clone()).collect();
-            assert_eq!(kinds, ["type", "date", "folder"]);
+            assert_eq!(kinds, ["date", "folder"]);
         }
     }
 
     #[test]
     fn matches_checks_all_filters() {
-        let q = p(".pdf 오늘 폴더:위탁");
+        let q = ParsedQuery { exts: vec!["pdf".into()], ..p("오늘 폴더:위탁") };
         let t = kst(2026, 12, 11) + 100.0;
         assert!(q.matches("PDF", t, "OneDrive/02.위탁"));
         assert!(!q.matches("xlsx", t, "OneDrive/02.위탁"));
@@ -753,7 +758,7 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
         let day = Duration::from_secs(86_400);
         let files: [(&str, &str, Duration); 5] = [
-            ("02.위탁/정산_라보엘.md", "# 정산\n\n정산 금액 정리\n", day),
+            ("02.위탁/정산_거래처.md", "# 정산\n\n정산 금액 정리\n", day),
             ("02.위탁/정산_예전.txt", "정산 예전 기록\n", day * 400),
             ("01.매출/정산_매출.csv", "항목,정산\n가,1\n", Duration::ZERO),
             ("01.매출/memo.md", "# Memo\n\n이번 달 정산 메모\n", day * 2),
@@ -806,29 +811,40 @@ mod tests {
         assert!(r.filters.is_empty());
         assert!(r.items.iter().any(|it| matches!(it, InstantItem::App { .. })));
 
+        // Extension-only: the core extension filter, no chips from this module.
         let r = run(".md 정산");
-        assert_eq!(set(doc_ids(&r)), want(&["02.위탁/정산_라보엘.md", "01.매출/memo.md"]));
-        assert_eq!(r.filters[0].label, "형식: MD");
+        assert_eq!(set(doc_ids(&r)), want(&["02.위탁/정산_거래처.md", "01.매출/memo.md"]));
+        assert!(r.filters.is_empty());
+
+        // Extension + date: both apply, date chip only.
+        let r = run(".md 최근7일 정산");
+        assert_eq!(set(doc_ids(&r)), want(&["02.위탁/정산_거래처.md", "01.매출/memo.md"]));
+        assert_eq!(r.filters.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["date"]);
+        let r = run(".csv 최근7일 폴더:매출");
+        assert_eq!(doc_ids(&r), vec![ids["01.매출/정산_매출.csv"]]);
 
         let r = run("폴더:위탁 정산");
-        assert_eq!(set(doc_ids(&r)), want(&["02.위탁/정산_라보엘.md", "02.위탁/정산_예전.txt"]));
+        assert_eq!(set(doc_ids(&r)), want(&["02.위탁/정산_거래처.md", "02.위탁/정산_예전.txt"]));
 
         let r = run("최근7일 정산");
         assert_eq!(
             set(doc_ids(&r)),
-            want(&["02.위탁/정산_라보엘.md", "01.매출/정산_매출.csv", "01.매출/memo.md"])
+            want(&["02.위탁/정산_거래처.md", "01.매출/정산_매출.csv", "01.매출/memo.md"])
         );
 
+        // Korean type key → extension words (엑셀 = xlsx/xls like the chip, so the csv is out).
         let r = run("엑셀: 정산");
-        assert_eq!(set(doc_ids(&r)), want(&["01.매출/정산_매출.csv"]));
+        assert!(r.items.iter().all(|it| matches!(it, InstantItem::Document { ext, .. } if ext == "xlsx" || ext == "xls")));
+        let r = run("ext:csv 정산");
+        assert_eq!(doc_ids(&r), vec![ids["01.매출/정산_매출.csv"]]);
 
         // Filter-only: newest first.
         let r = run("폴더:위탁");
-        assert_eq!(doc_ids(&r), vec![ids["02.위탁/정산_라보엘.md"], ids["02.위탁/정산_예전.txt"]]);
+        assert_eq!(doc_ids(&r), vec![ids["02.위탁/정산_거래처.md"], ids["02.위탁/정산_예전.txt"]]);
         assert!(!r.suggest_ai);
 
         // No match → empty list, AI suggested; filter + unknown words.
-        let r = run(".pdf 정산");
+        let r = run(".pdf 폴더:위탁 정산");
         assert!(r.items.is_empty() && r.suggest_ai);
 
         // Stopword-only text behaves like a filter-only listing.
@@ -836,8 +852,9 @@ mod tests {
         assert_eq!(doc_ids(&r).len(), 4);
 
         // FFI JSON: chips serialized, omitted when none.
-        let json = serde_json::to_string(&run(".md 정산")).unwrap();
-        assert!(json.contains("\"filters\":[{\"kind\":\"type\""));
+        let json = serde_json::to_string(&run(".md 최근7일 정산")).unwrap();
+        assert!(json.contains("\"filters\":[{\"kind\":\"date\""));
+        assert!(!serde_json::to_string(&run(".md 정산")).unwrap().contains("\"filters\":"));
         assert!(!serde_json::to_string(&run("정산")).unwrap().contains("\"filters\":"));
         let _ = fs::remove_dir_all(&home);
     }

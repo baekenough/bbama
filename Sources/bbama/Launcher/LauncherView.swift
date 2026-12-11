@@ -3,10 +3,13 @@ import SwiftUI
 
 struct LauncherView: View {
     @ObservedObject var state: AppState
+    // ObservableObject instead of @State: the State macro plugin ships only with Xcode, and this build is CLT-only.
+    @StateObject private var fieldBridge = SearchFieldBridge()
 
     var body: some View {
         VStack(spacing: 0) {
             searchHeader
+            filterChipRow
             Rectangle()
                 .fill(
                     LinearGradient(
@@ -67,6 +70,7 @@ struct LauncherView: View {
 
             LauncherSearchField(
                 text: $state.query,
+                bridge: fieldBridge,
                 focusNonce: state.focusNonce,
                 placeholder: "앱, 파일명, 수식 또는 \"그때 그 문서 뭐더라…\"",
                 onTextChange: { newText in
@@ -133,6 +137,42 @@ struct LauncherView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
+    }
+
+    private var filterChipRow: some View {
+        let words = ExtensionFilterChip.words(in: state.query)
+        return HStack(spacing: 6) {
+            ForEach(ExtensionFilterChip.all) { chip in
+                let selected = chip.isSelected(in: words)
+                Button {
+                    toggle(chip)
+                } label: {
+                    Text(chip.label)
+                        .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? chip.tint : Color.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3.5)
+                        .background(selected ? chip.tint.opacity(0.18) : Color.primary.opacity(0.06))
+                        .overlay(
+                            Capsule().strokeBorder(selected ? chip.tint.opacity(0.45) : Color.clear, lineWidth: 1)
+                        )
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .help(chip.tokens.joined(separator: " "))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 9)
+    }
+
+    /// Rewrites the live text of the search field (not just `state.query`) so the cursor and focus stay in the field.
+    private func toggle(_ chip: ExtensionFilterChip) {
+        let current = fieldBridge.currentText() ?? state.query
+        fieldBridge.replaceText(chip.toggled(in: current))
     }
 
     private var resultsList: some View {
@@ -304,6 +344,69 @@ struct LauncherView: View {
     }
 }
 
+/// A quick-filter chip. Clicking it adds or removes `.ext` words in the query, which the search core interprets as extension filters.
+private struct ExtensionFilterChip: Identifiable {
+    let label: String
+    let extensions: [String]
+    let tint: Color
+
+    var id: String { label }
+    var tokens: [String] { extensions.map { ".\($0)" } }
+
+    static let all: [ExtensionFilterChip] = [
+        ExtensionFilterChip(label: "PDF", extensions: ["pdf"], tint: .red),
+        ExtensionFilterChip(label: "HWP", extensions: ["hwp", "hwpx"], tint: .cyan),
+        ExtensionFilterChip(label: "Word", extensions: ["docx", "doc"], tint: .blue),
+        ExtensionFilterChip(label: "Excel", extensions: ["xlsx", "xls"], tint: .green),
+        ExtensionFilterChip(label: "PowerPoint", extensions: ["pptx", "ppt"], tint: .orange),
+        ExtensionFilterChip(label: "Markdown", extensions: ["md"], tint: .purple),
+        ExtensionFilterChip(label: "Text", extensions: ["txt"], tint: .gray)
+    ]
+
+    static func words(in query: String) -> [String] {
+        query.split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    /// True when `word` is `.ext` or `ext:ext` (case-insensitive) for the given extension.
+    private static func word(_ word: String, matches ext: String) -> Bool {
+        let lower = word.lowercased()
+        return lower == ".\(ext)" || lower == "ext:\(ext)"
+    }
+
+    func isSelected(in words: [String]) -> Bool {
+        extensions.allSatisfy { ext in words.contains { Self.word($0, matches: ext) } }
+    }
+
+    /// Removes every token of this chip when all are present; otherwise appends the missing ones.
+    func toggled(in query: String) -> String {
+        let words = Self.words(in: query)
+        if isSelected(in: words) {
+            return words
+                .filter { w in !extensions.contains { Self.word(w, matches: $0) } }
+                .joined(separator: " ")
+        }
+        let missing = extensions
+            .filter { ext in !words.contains { Self.word($0, matches: ext) } }
+            .map { ".\($0)" }
+        let base = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ([base].filter { !$0.isEmpty } + missing).joined(separator: " ")
+    }
+}
+
+/// Lets SwiftUI chips edit the AppKit search field in place (keeps first responder and cursor, no IME reset).
+@MainActor
+private final class SearchFieldBridge: ObservableObject {
+    weak var coordinator: LauncherSearchField.Coordinator?
+
+    func currentText() -> String? {
+        coordinator?.currentText()
+    }
+
+    func replaceText(_ text: String) {
+        coordinator?.replaceText(text)
+    }
+}
+
 /// Custom NSTextField that emits live updates even during Korean 2-Set IME composition.
 private final class LiveSearchNSTextField: NSTextField {
     var onLiveTextChange: ((String) -> Void)?
@@ -321,6 +424,7 @@ private final class LiveSearchNSTextField: NSTextField {
 /// Native AppKit NSTextField wrapper that handles Korean 2-Set IME composition reliably inside NSPanel.
 private struct LauncherSearchField: NSViewRepresentable {
     @Binding var text: String
+    let bridge: SearchFieldBridge
     let focusNonce: Int
     let placeholder: String
     let onTextChange: (String) -> Void
@@ -349,6 +453,7 @@ private struct LauncherSearchField: NSViewRepresentable {
             coordinator?.syncLiveString(s)
         }
         context.coordinator.textField = tf
+        bridge.coordinator = context.coordinator
         context.coordinator.installMonitors()
         return tf
     }
@@ -424,6 +529,27 @@ private struct LauncherSearchField: NSViewRepresentable {
                 NotificationCenter.default.removeObserver(textChangeObserver)
                 self.textChangeObserver = nil
             }
+        }
+
+        func currentText() -> String? {
+            guard let tf = textField else { return nil }
+            return (tf.currentEditor() as? NSTextView)?.string ?? tf.stringValue
+        }
+
+        /// Replaces the field text programmatically, re-focuses the field and parks the cursor at the end.
+        func replaceText(_ newText: String) {
+            guard let tf = textField else { return }
+            if tf.currentEditor() == nil {
+                tf.window?.makeFirstResponder(tf)
+            }
+            if let editor = tf.currentEditor() as? NSTextView {
+                if editor.hasMarkedText() { editor.unmarkText() }
+                editor.string = newText
+                editor.selectedRange = NSRange(location: newText.utf16.count, length: 0)
+            } else {
+                tf.stringValue = newText
+            }
+            syncLiveString(newText)
         }
 
         func pollCurrentEditorString() {

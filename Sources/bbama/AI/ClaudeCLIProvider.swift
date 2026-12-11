@@ -4,6 +4,8 @@ import Foundation
 struct ClaudeCLIProvider: AIProvider {
     let kind: AIProviderKind = .claude
     let binaryPath: String
+    /// Optional gateway address (e.g. ocx, magpie). Empty keeps the previous arguments and environment unchanged.
+    var baseURL: String = ""
 
     private struct ClaudeEnvelope: Decodable {
         let is_error: Bool?
@@ -18,6 +20,28 @@ struct ClaudeCLIProvider: AIProvider {
         model: String?,
         timeout: TimeInterval
     ) async throws -> T {
+        let gateway = try AIGatewayURL.resolved(baseURL)
+        let args = Self.arguments(systemPrompt: systemPrompt, jsonSchema: jsonSchema, model: model)
+
+        let res = try await runCancellableProcess(
+            executablePath: binaryPath,
+            arguments: args,
+            stdinText: userPrompt,
+            timeout: timeout,
+            environmentOverrides: Self.environmentOverrides(gateway: gateway)
+        )
+
+        if res.exitCode != 0 {
+            let errDetail = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let outDetail = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw AIProviderError.processFailed(res.exitCode, errDetail.isEmpty ? outDetail : errDetail)
+        }
+
+        return try parseClaudeOutput(res.stdout)
+    }
+
+    /// `--setting-sources ""` stays in place: the user's own claude settings (hooks, plugins, MCP) are never loaded.
+    static func arguments(systemPrompt: String, jsonSchema: String, model: String?) -> [String] {
         var args = [
             "-p",
             "--output-format", "json",
@@ -34,21 +58,13 @@ struct ClaudeCLIProvider: AIProvider {
         if let model, !model.isEmpty {
             args.append(contentsOf: ["--model", model])
         }
+        return args
+    }
 
-        let res = try await runCancellableProcess(
-            executablePath: binaryPath,
-            arguments: args,
-            stdinText: userPrompt,
-            timeout: timeout
-        )
-
-        if res.exitCode != 0 {
-            let errDetail = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            let outDetail = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw AIProviderError.processFailed(res.exitCode, errDetail.isEmpty ? outDetail : errDetail)
-        }
-
-        return try parseClaudeOutput(res.stdout)
+    /// Only `ANTHROPIC_BASE_URL` is added, and only when a gateway is configured.
+    static func environmentOverrides(gateway: String?) -> [String: String] {
+        guard let gateway else { return [:] }
+        return ["ANTHROPIC_BASE_URL": gateway]
     }
 
     private func parseClaudeOutput<T: Decodable>(_ raw: String) throws -> T {

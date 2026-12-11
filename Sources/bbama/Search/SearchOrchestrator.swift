@@ -44,7 +44,7 @@ struct SearchOrchestrator: Sendable {
             return NaturalSearchOutcome(documents: [], fromCache: false, elapsedMs: 0, candidateCount: 0, isFullCatalog: true)
         }
 
-        let providerName = settings.provider.rawValue
+        let providerName = settings.aiCacheProviderKey
         let modelName = settings.activeSearchModel
 
         // 1. Check local SQLite AI search cache first (0 tokens, <1ms!)

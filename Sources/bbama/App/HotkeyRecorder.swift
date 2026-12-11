@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Records a key combination for the global launcher hotkey (Alfred/Raycast style):
-/// click the field, press the combination, and it is captured. ⎋ cancels.
+/// click the field, press the combination (or double-tap a modifier such as ⌘ ⌘), and it is captured. ⎋ cancels.
 @MainActor
 final class HotkeyRecorderModel: ObservableObject {
     @Published private(set) var isRecording = false
@@ -13,15 +13,17 @@ final class HotkeyRecorderModel: ObservableObject {
     var onRecordingChanged: ((Bool) -> Void)?
 
     private var monitor: Any?
+    private var tapDetector = DoubleTapDetector(target: [])
     private var onCapture: ((HotkeyShortcut) -> Void)?
 
     func start(onCapture: @escaping (HotkeyShortcut) -> Void) {
         if isRecording { cancel() }
         self.onCapture = onCapture
-        hint = "새 단축키를 누르세요 (⎋ 취소)"
+        hint = "새 단축키를 누르세요. ⌘ 두 번처럼 보조키 두 번 누르기도 됩니다 (⎋ 취소)"
+        tapDetector = DoubleTapDetector(target: [])
         isRecording = true
         onRecordingChanged?(true)
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             MainActor.assumeIsolated {
                 self?.handle(event)
             }
@@ -35,6 +37,14 @@ final class HotkeyRecorderModel: ObservableObject {
     }
 
     private func handle(_ event: NSEvent) {
+        if event.type == .flagsChanged {
+            if let flag = tapDetector.flagsChanged(event.modifierFlags, at: event.timestamp),
+               let shortcut = HotkeyShortcut.doubleTap(flag) {
+                finish(with: shortcut)
+            }
+            return
+        }
+        tapDetector.keyDown()
         let shortcut = HotkeyShortcut.from(event: event)
         if shortcut.keyCode == UInt32(53) && shortcut.carbonModifiers == 0 { // kVK_Escape
             cancel()

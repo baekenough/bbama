@@ -120,6 +120,14 @@ struct SettingsView: View {
                     Text(error)
                         .font(.caption)
                         .foregroundStyle(.red)
+                    if settingsStore.settings.activeHotkey.isDoubleTap {
+                        Button("손쉬운 사용 설정 열기") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
                 }
 
                 if settingsStore.settings.activeHotkey == HotkeyPreset.commandSpace.shortcut {

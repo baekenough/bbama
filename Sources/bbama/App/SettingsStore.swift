@@ -68,6 +68,9 @@ struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
     var carbonModifiers: UInt32
     /// Key name captured when the shortcut was recorded, so the label follows the user's keyboard layout.
     var keyLabel: String
+    /// Alfred-style "double-tap a modifier" (e.g. ⌘ ⌘). `keyCode` is then the left-side modifier key code
+    /// and `carbonModifiers` is 0. Needs Accessibility permission, since Carbon hotkeys cannot express it.
+    var isDoubleTap: Bool = false
 
     private static let modifierOrder: [(UInt32, String)] = [
         (UInt32(controlKey), "⌃"),
@@ -80,8 +83,11 @@ struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
         Self.modifierOrder.filter { carbonModifiers & $0.0 != 0 }.map(\.1).joined()
     }
 
-    /// e.g. "⌃⌥Space", "⌘⇧K", "F5"
+    /// e.g. "⌃⌥Space", "⌘⇧K", "F5", "⌘⌘"
     var displayString: String {
+        if isDoubleTap, let symbol = Self.doubleTapSymbols[Int(keyCode)] {
+            return symbol + symbol
+        }
         let key = Self.specialKeyLabels[Int(keyCode)] ?? (keyLabel.isEmpty ? "Key \(keyCode)" : keyLabel)
         return modifierSymbols + key
     }
@@ -90,10 +96,39 @@ struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
 
     /// A global hotkey needs ⌘, ⌥ or ⌃ (⇧ alone would swallow normal typing); F-keys may stand alone.
     var isValidGlobalHotkey: Bool {
+        if isDoubleTap { return Self.doubleTapSymbols[Int(keyCode)] != nil }
         let required = UInt32(cmdKey) | UInt32(optionKey) | UInt32(controlKey)
         if Self.modifierOnlyKeyCodes.contains(Int(keyCode)) { return false }
         return carbonModifiers & required != 0 || isFunctionKey
     }
+
+    /// The modifier a double-tap shortcut listens for.
+    var doubleTapFlag: NSEvent.ModifierFlags {
+        switch Int(keyCode) {
+        case kVK_Command: return .command
+        case kVK_Option: return .option
+        case kVK_Control: return .control
+        case kVK_Shift: return .shift
+        default: return []
+        }
+    }
+
+    /// Double-tap shortcut for a single modifier flag (.command, .option, .control or .shift).
+    static func doubleTap(_ flag: NSEvent.ModifierFlags) -> HotkeyShortcut? {
+        let code: Int
+        switch flag {
+        case .command: code = kVK_Command
+        case .option: code = kVK_Option
+        case .control: code = kVK_Control
+        case .shift: code = kVK_Shift
+        default: return nil
+        }
+        return HotkeyShortcut(keyCode: UInt32(code), carbonModifiers: 0, keyLabel: "", isDoubleTap: true)
+    }
+
+    private static let doubleTapSymbols: [Int: String] = [
+        kVK_Command: "⌘", kVK_Option: "⌥", kVK_Control: "⌃", kVK_Shift: "⇧"
+    ]
 
     static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
         var mods: UInt32 = 0
@@ -194,6 +229,16 @@ struct BbamaSettings: Codable, Equatable, Sendable {
             allowed_extensions: allowedExtensions,
             max_file_size_bytes: UInt64(max(1, maxFileSizeMB)) * 1024 * 1024
         )
+    }
+}
+
+extension HotkeyShortcut {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        keyCode = try c.decode(UInt32.self, forKey: .keyCode)
+        carbonModifiers = try c.decode(UInt32.self, forKey: .carbonModifiers)
+        keyLabel = (try? c.decodeIfPresent(String.self, forKey: .keyLabel)) ?? ""
+        isDoubleTap = (try? c.decodeIfPresent(Bool.self, forKey: .isDoubleTap)) ?? false
     }
 }
 

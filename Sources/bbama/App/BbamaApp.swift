@@ -7,6 +7,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
     let state = AppState()
     private let hotkeyManager = HotkeyManager()
     private var launcherPanel: LauncherPanel?
+    private var accessibilityPollTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Menu-bar utility only: no Dock icon
@@ -46,8 +47,21 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         let status = hotkeyManager.register(shortcut: shortcut) { [weak self] in
             self?.toggleLauncher()
         }
+        accessibilityPollTimer?.invalidate()
+        accessibilityPollTimer = nil
         if status == noErr {
             state.hotkeyRegistrationError = nil
+        } else if status == HotkeyManager.accessibilityRequiredStatus {
+            let message = "\(shortcut.displayString)(보조키 두 번 누르기)는 손쉬운 사용 권한이 필요합니다. 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 bbama를 켜주세요. 켜는 즉시 적용됩니다."
+            state.hotkeyRegistrationError = message
+            state.addLog(message, isError: true)
+            // Re-register once the permission is granted so the user does not have to restart bbama.
+            accessibilityPollTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, HotkeyManager.isAccessibilityTrusted(prompt: false) else { return }
+                    self.registerHotkey(self.state.settingsStore.settings.activeHotkey)
+                }
+            }
         } else {
             let reason = status == OSStatus(eventHotKeyExistsErr)
                 ? "다른 앱이 이미 사용 중인 조합입니다"

@@ -42,6 +42,12 @@ pub fn instant_search(
         ));
     }
 
+    // 1b. Date calculator (오늘+45일, 12/30까지, +10영업일) as calculator rows.
+    for (idx, (expression, result)) in crate::search::dates::evaluate(query).into_iter().enumerate() {
+        let score = 1999.0 - idx as f64 * 0.01;
+        items.push((score, InstantItem::Calculator { expression, result, score }));
+    }
+
     // 2. App launcher fuzzy matching (including Korean choseong)
     for app in &req.apps {
         let name_score = hangul::fuzzy_score(query, &app.name);

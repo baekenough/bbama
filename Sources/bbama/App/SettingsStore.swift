@@ -57,6 +57,9 @@ enum HotkeyPreset: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Persisted as settings.json. Decoding is hand-written so a missing or wrong-typed key falls back to its default
+/// instead of failing the whole decode (which would reset every setting).
+/// IMPORTANT: every new stored property MUST also be added to `init(from:)` below, using `field(_:_:)`.
 struct BbamaSettings: Codable, Equatable, Sendable {
     var provider: AIProviderKind = .claude
     var claudeCLIPath: String = "/opt/homebrew/bin/claude"
@@ -70,6 +73,10 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var codexSearchModel: String = ""
     var codexCardModel: String = ""
 
+    /// Optional local AI gateway addresses (ocx, magpie, ...). Empty = previous behavior, nothing extra is passed to the CLI.
+    var claudeBaseURL: String = ""
+    var codexBaseURL: String = ""
+
     var hotkeyPreset: HotkeyPreset = .optionSpace
     var extraExcludedDirs: [String] = []
     var allowedExtensions: [String] = [
@@ -80,6 +87,49 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var currencyConversionEnabled: Bool = false
     var autoBuildCards: Bool = false
     var cardBatchSize: Int = 15
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        self.init()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func field<T: Decodable>(_ key: CodingKeys, _ current: T) -> T {
+            (try? c.decodeIfPresent(T.self, forKey: key)) ?? current
+        }
+        provider = field(.provider, provider)
+        claudeCLIPath = field(.claudeCLIPath, claudeCLIPath)
+        codexCLIPath = field(.codexCLIPath, codexCLIPath)
+        bunPath = field(.bunPath, bunPath)
+        kordocWorkerPath = field(.kordocWorkerPath, kordocWorkerPath)
+        claudeSearchModel = field(.claudeSearchModel, claudeSearchModel)
+        claudeCardModel = field(.claudeCardModel, claudeCardModel)
+        codexSearchModel = field(.codexSearchModel, codexSearchModel)
+        codexCardModel = field(.codexCardModel, codexCardModel)
+        claudeBaseURL = field(.claudeBaseURL, claudeBaseURL)
+        codexBaseURL = field(.codexBaseURL, codexBaseURL)
+        hotkeyPreset = field(.hotkeyPreset, hotkeyPreset)
+        extraExcludedDirs = field(.extraExcludedDirs, extraExcludedDirs)
+        allowedExtensions = field(.allowedExtensions, allowedExtensions)
+        maxFileSizeMB = field(.maxFileSizeMB, maxFileSizeMB)
+        currencyConversionEnabled = field(.currencyConversionEnabled, currencyConversionEnabled)
+        autoBuildCards = field(.autoBuildCards, autoBuildCards)
+        cardBatchSize = field(.cardBatchSize, cardBatchSize)
+    }
+
+    /// Gateway address for the active provider, trimmed ("" when unset).
+    var activeBaseURL: String {
+        switch provider {
+        case .claude: return claudeBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .codex: return codexBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    /// Provider key for the AI search cache. Unchanged when no gateway is set; otherwise includes the gateway address
+    /// so cached answers from different endpoints never mix.
+    var aiCacheProviderKey: String {
+        let base = activeBaseURL
+        return base.isEmpty ? provider.rawValue : "\(provider.rawValue)@\(base)"
+    }
 
     var activeSearchModel: String {
         switch provider {
@@ -108,34 +158,6 @@ struct BbamaSettings: Codable, Equatable, Sendable {
             allowed_extensions: allowedExtensions,
             max_file_size_bytes: UInt64(max(1, maxFileSizeMB)) * 1024 * 1024
         )
-    }
-}
-
-// Decode field by field so a settings.json written by an older version (missing newer keys)
-// keeps the user's values instead of failing the whole decode and resetting everything to defaults.
-// Defined in an extension so the memberwise initializer stays available.
-extension BbamaSettings {
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let d = BbamaSettings()
-        provider = (try? c.decodeIfPresent(AIProviderKind.self, forKey: .provider)) ?? d.provider
-        claudeCLIPath = (try? c.decodeIfPresent(String.self, forKey: .claudeCLIPath)) ?? d.claudeCLIPath
-        codexCLIPath = (try? c.decodeIfPresent(String.self, forKey: .codexCLIPath)) ?? d.codexCLIPath
-        bunPath = (try? c.decodeIfPresent(String.self, forKey: .bunPath)) ?? d.bunPath
-        kordocWorkerPath = (try? c.decodeIfPresent(String.self, forKey: .kordocWorkerPath)) ?? d.kordocWorkerPath
-
-        claudeSearchModel = (try? c.decodeIfPresent(String.self, forKey: .claudeSearchModel)) ?? d.claudeSearchModel
-        claudeCardModel = (try? c.decodeIfPresent(String.self, forKey: .claudeCardModel)) ?? d.claudeCardModel
-        codexSearchModel = (try? c.decodeIfPresent(String.self, forKey: .codexSearchModel)) ?? d.codexSearchModel
-        codexCardModel = (try? c.decodeIfPresent(String.self, forKey: .codexCardModel)) ?? d.codexCardModel
-
-        hotkeyPreset = (try? c.decodeIfPresent(HotkeyPreset.self, forKey: .hotkeyPreset)) ?? d.hotkeyPreset
-        extraExcludedDirs = (try? c.decodeIfPresent([String].self, forKey: .extraExcludedDirs)) ?? d.extraExcludedDirs
-        allowedExtensions = (try? c.decodeIfPresent([String].self, forKey: .allowedExtensions)) ?? d.allowedExtensions
-        maxFileSizeMB = (try? c.decodeIfPresent(Int.self, forKey: .maxFileSizeMB)) ?? d.maxFileSizeMB
-        currencyConversionEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .currencyConversionEnabled)) ?? d.currencyConversionEnabled
-        autoBuildCards = (try? c.decodeIfPresent(Bool.self, forKey: .autoBuildCards)) ?? d.autoBuildCards
-        cardBatchSize = (try? c.decodeIfPresent(Int.self, forKey: .cardBatchSize)) ?? d.cardBatchSize
     }
 }
 

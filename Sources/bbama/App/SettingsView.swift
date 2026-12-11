@@ -119,10 +119,20 @@ struct SettingsView: View {
                     TextField("claude 바이너리 경로", text: $settingsStore.settings.claudeCLIPath)
                     TextField("검색용 모델 (빠른 모델 권장)", text: $settingsStore.settings.claudeSearchModel, prompt: Text("haiku"))
                     TextField("기억 카드용 모델 (정밀 모델)", text: $settingsStore.settings.claudeCardModel, prompt: Text("sonnet"))
+                    gatewayField(
+                        text: $settingsStore.settings.claudeBaseURL,
+                        example: "http://127.0.0.1:3425",
+                        envNote: "ANTHROPIC_BASE_URL"
+                    )
                 } else {
                     TextField("codex 바이너리 경로", text: $settingsStore.settings.codexCLIPath)
                     TextField("검색용 모델 (비우면 기본값)", text: $settingsStore.settings.codexSearchModel, prompt: Text("기본값 사용"))
                     TextField("기억 카드용 모델 (비우면 기본값)", text: $settingsStore.settings.codexCardModel, prompt: Text("기본값 사용"))
+                    gatewayField(
+                        text: $settingsStore.settings.codexBaseURL,
+                        example: "http://127.0.0.1:10100/v1",
+                        envNote: "openai_base_url"
+                    )
                 }
 
                 HStack {
@@ -164,6 +174,21 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    /// Optional local AI gateway address with inline validation and a data-flow explanation.
+    @ViewBuilder
+    private func gatewayField(text: Binding<String>, example: String, envNote: String) -> some View {
+        TextField("게이트웨이 주소 (Base URL)", text: text, prompt: Text("비워 두면 사용 안 함 (예: \(example))"))
+        if let error = AIGatewayURL.validationError(text.wrappedValue) {
+            Text("⚠️ \(error) 올바르게 고치기 전까지 AI 호출이 실행되지 않습니다.")
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
+        Text("입력하면 이 주소(\(envNote))만 CLI에 전달합니다. 문서 파일명과 본문 발췌가 이 게이트웨이로 전송되므로 신뢰하는 주소만 입력하세요. CLI 자체의 사용자 설정(hooks, MCP 서버 등)은 지금처럼 불러오지 않습니다.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - 3. Indexing Tab

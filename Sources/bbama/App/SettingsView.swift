@@ -221,6 +221,8 @@ struct SettingsView: View {
                     }
                 }
 
+                ImageOCRSettingsRow(settingsStore: settingsStore)
+
                 TextField("bun 경로", text: $settingsStore.settings.bunPath, prompt: Text("비워 두면 앱에 포함된 Bun 사용"))
                 TextField("kordoc-worker.mjs 경로", text: $settingsStore.settings.kordocWorkerPath)
             }

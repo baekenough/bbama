@@ -56,6 +56,8 @@ struct KordocRunner: Sendable {
     let workerScriptPath: String
 
     func parseBatch(files: [String], maxChars: Int = 40_000) async throws -> [KordocWorkerResult] {
+        // Images (and scanned PDFs) are recognized on-device with Vision when 이미지 글자 검색 is on.
+        if let routed = try await ImageOCRRouter.route(files: files, maxChars: maxChars, runner: self) { return routed }
         guard !files.isEmpty else { return [] }
         guard FileManager.default.isExecutableFile(atPath: bunPath) else {
             throw KordocRunnerError.binaryNotFound(bunPath)

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import SwiftUI
 
 @MainActor
@@ -20,11 +21,20 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         state.onRequestHideLauncher = { [weak self] in
             self?.launcherPanel?.hidePanel()
         }
-        state.onHotkeyChanged = { [weak self] preset in
-            self?.registerHotkey(preset)
+        state.onHotkeyChanged = { [weak self] shortcut in
+            self?.registerHotkey(shortcut)
+        }
+        state.onHotkeyRecordingChanged = { [weak self] recording in
+            guard let self else { return }
+            if recording {
+                // Release the current hotkey so pressing it while recording reaches the recorder.
+                self.hotkeyManager.unregister()
+            } else {
+                self.registerHotkey(self.state.settingsStore.settings.activeHotkey)
+            }
         }
 
-        registerHotkey(state.settingsStore.settings.hotkeyPreset)
+        registerHotkey(state.settingsStore.settings.activeHotkey)
         state.bootstrap()
     }
 
@@ -32,9 +42,19 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         KordocProcessRegistry.shared.terminateAll()
     }
 
-    func registerHotkey(_ preset: HotkeyPreset) {
-        hotkeyManager.register(preset: preset) { [weak self] in
+    func registerHotkey(_ shortcut: HotkeyShortcut) {
+        let status = hotkeyManager.register(shortcut: shortcut) { [weak self] in
             self?.toggleLauncher()
+        }
+        if status == noErr {
+            state.hotkeyRegistrationError = nil
+        } else {
+            let reason = status == OSStatus(eventHotKeyExistsErr)
+                ? "다른 앱이 이미 사용 중인 조합입니다"
+                : "macOS 오류 \(status)"
+            let message = "\(shortcut.displayString) 단축키를 등록하지 못했습니다 (\(reason)). 다른 조합을 지정해 주세요."
+            state.hotkeyRegistrationError = message
+            state.addLog(message, isError: true)
         }
     }
 
@@ -112,7 +132,7 @@ private struct MenuBarPopoverView: View {
 
                 Spacer()
 
-                Text(settingsStore.settings.hotkeyPreset.shortLabel)
+                Text(settingsStore.settings.activeHotkey.displayString)
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
@@ -129,7 +149,7 @@ private struct MenuBarPopoverView: View {
                     Text("런처 열기")
                         .fontWeight(.semibold)
                     Spacer()
-                    Text(settingsStore.settings.hotkeyPreset.shortLabel)
+                    Text(settingsStore.settings.activeHotkey.displayString)
                         .font(.caption2)
                         .opacity(0.8)
                 }

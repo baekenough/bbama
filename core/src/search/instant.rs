@@ -215,6 +215,32 @@ pub fn search_documents_hybrid(
         }
     }
 
+    // 3b'. 2-char tokens also LIKE-scan the body: the trigram tokenizer in 3a cannot match strings < 3 chars.
+    // ORDER BY count DESC, mtime DESC: a query with no body match already full-scans (~75 ms), so sorting does not
+    // raise the worst case, while plain LIMIT 40 would return rowid order and favor the oldest-indexed docs.
+    let mut body_stmt = db.conn.prepare(
+        "SELECT d.id,
+                (length(f.body_text) - length(replace(f.body_text, ?1, ''))) / length(?1)
+         FROM docs_fts f
+         JOIN documents d ON d.id = f.doc_id
+         WHERE d.parse_status = 'ok' AND f.body_text LIKE ?2 ESCAPE '\\'
+         ORDER BY 2 DESC, d.mtime DESC
+         LIMIT 40",
+    )?;
+    for token in tokens.iter().filter(|t| t.chars().count() == 2) {
+        let escaped = token.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let pat = format!("%{escaped}%");
+        let rows = body_stmt.query_map(params![token, pat], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        });
+        if let Ok(rows) = rows {
+            for (doc_id, count) in rows.flatten() {
+                // Body-only hits stay below filename (+260) / summary (+180) hits: 80..=180
+                *scores.entry(doc_id).or_insert(0.0) += 80.0 + (count.max(1) as f64 * 10.0).min(100.0);
+            }
+        }
+    }
+
     // 3c. Choseong filename match (e.g. "ㄱㅈㅅ" -> "견적서.hwpx")
     let trimmed_chars: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
     if !trimmed_chars.is_empty() && trimmed_chars.iter().all(|c| hangul::is_choseong_char(*c)) {
@@ -365,5 +391,74 @@ fn max_opt(a: Option<f64>, b: Option<f64>) -> Option<f64> {
         (Some(x), None) => Some(x),
         (None, Some(y)) => Some(y),
         (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser;
+    use std::fs;
+
+    fn search_ids(db: &Database, query: &str) -> Vec<i64> {
+        let res = instant_search(
+            db,
+            &InstantSearchRequest {
+                query: query.to_string(),
+                apps: vec![],
+                limit: 10,
+            },
+        )
+        .unwrap();
+        res.items
+            .iter()
+            .filter_map(|it| match it {
+                InstantItem::Document { doc_id, .. } => Some(*doc_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn two_char_query_matches_body_text_and_ranks_filename_hits_first() {
+        let tmp_dir = std::env::temp_dir().join(format!("bbama_short_body_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        // A: query word only in the body (filename/headings do not contain it)
+        let a_path = tmp_dir.join("meeting_notes.md");
+        fs::write(
+            &a_path,
+            "# Meeting notes\n\n## Agenda\n용역 계약 조건을 검토했다. 보안점검 절차도 확인했다.\n",
+        )
+        .unwrap();
+        // B: query word in the filename
+        let b_path = tmp_dir.join("계약_검토.md");
+        fs::write(&b_path, "# Review\n\n## Schedule\n일정을 정리했다.\n").unwrap();
+        // C: negative control
+        let c_path = tmp_dir.join("lunch_menu.md");
+        fs::write(&c_path, "# Lunch\n\n## Menu\n점심 메뉴를 정했다.\n").unwrap();
+
+        let mut db = Database::open_in_memory().unwrap();
+        let mut ids = Vec::new();
+        for p in [&a_path, &b_path, &c_path] {
+            let parsed = parser::markdown::parse_native_file(p, &tmp_dir).unwrap();
+            ids.push(db.upsert_parsed_document(&parsed).unwrap().doc_id);
+        }
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+
+        let hits = search_ids(&db, "계약");
+        let pos = |id: i64| hits.iter().position(|x| *x == id);
+        assert!(pos(a).is_some(), "body-only doc A must match 2-char query; hits={hits:?}");
+        assert!(pos(b).is_some(), "filename doc B must match; hits={hits:?}");
+        assert!(pos(c).is_none(), "negative control C must not match; hits={hits:?}");
+        assert!(pos(b) < pos(a), "filename hit B must rank above body hit A; hits={hits:?}");
+
+        // Regression: a >=3-char body word is still found through FTS5 trigram.
+        let hits3 = search_ids(&db, "보안점검");
+        assert!(hits3.contains(&a), "3+ char body query must still match A; hits={hits3:?}");
+        assert!(!hits3.contains(&c));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

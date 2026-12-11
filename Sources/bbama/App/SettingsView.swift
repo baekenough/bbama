@@ -123,6 +123,13 @@ struct SettingsView: View {
                     TextField("기억 카드용 모델 (비우면 기본값)", text: $settingsStore.settings.codexCardModel, prompt: Text("기본값 사용"))
                 }
 
+                Toggle("CLI 사용자 설정 따르기 (ocx · magpie 등 로컬 게이트웨이)", isOn: $settingsStore.settings.useCLIUserConfig)
+                Text(settingsStore.settings.provider == .claude
+                     ? "켜면 ~/.claude/settings.json(사용자 범위)을 읽어 ANTHROPIC_BASE_URL 같은 게이트웨이 설정을 그대로 씁니다. 끄면 설정 파일 없이 격리 실행합니다."
+                     : "켜면 ~/.codex/config.toml을 읽어 게이트웨이 provider·base URL·기본 모델을 그대로 씁니다. 설정에 MCP 서버가 있으면 실행이 느려질 수 있습니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
                 HStack {
                     Button {
                         ui.isTestingConnection = true

@@ -4,6 +4,8 @@ import Foundation
 struct CodexCLIProvider: AIProvider {
     let kind: AIProviderKind = .codex
     let binaryPath: String
+    /// Load ~/.codex/config.toml so a model provider / base URL set by a local gateway (ocx, magpie) applies.
+    var useUserConfig: Bool = false
 
     func completeJSON<T: Decodable & Sendable>(
         systemPrompt: String,
@@ -26,8 +28,12 @@ struct CodexCLIProvider: AIProvider {
         var args = [
             "exec",
             "--ephemeral",
-            "--skip-git-repo-check",
-            "--ignore-user-config",
+            "--skip-git-repo-check"
+        ]
+        if !useUserConfig {
+            args.append("--ignore-user-config")
+        }
+        args += [
             "--ignore-rules",
             "--sandbox", "read-only",
             "-c", "model_reasoning_effort=\"low\"",

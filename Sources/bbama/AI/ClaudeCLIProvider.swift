@@ -4,6 +4,9 @@ import Foundation
 struct ClaudeCLIProvider: AIProvider {
     let kind: AIProviderKind = .claude
     let binaryPath: String
+    /// Load ~/.claude/settings.json (user scope only) so `env` entries such as ANTHROPIC_BASE_URL
+    /// set by a local gateway (ocx, magpie) apply. Project/local scopes stay off.
+    var useUserConfig: Bool = false
 
     private struct ClaudeEnvelope: Decodable {
         let is_error: Bool?
@@ -25,7 +28,7 @@ struct ClaudeCLIProvider: AIProvider {
             "--system-prompt", systemPrompt,
             "--strict-mcp-config",
             "--mcp-config", "{\"mcpServers\":{}}",
-            "--setting-sources", "",
+            "--setting-sources", useUserConfig ? "user" : "",
             "--tools", "",
             "--no-session-persistence",
             "--disable-slash-commands",

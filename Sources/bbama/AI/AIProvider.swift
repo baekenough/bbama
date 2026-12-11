@@ -44,9 +44,9 @@ enum AIProviderFactory {
     static func make(from settings: BbamaSettings) -> any AIProvider {
         switch settings.provider {
         case .claude:
-            return ClaudeCLIProvider(binaryPath: settings.claudeCLIPath)
+            return ClaudeCLIProvider(binaryPath: settings.claudeCLIPath, useUserConfig: settings.useCLIUserConfig)
         case .codex:
-            return CodexCLIProvider(binaryPath: settings.codexCLIPath)
+            return CodexCLIProvider(binaryPath: settings.codexCLIPath, useUserConfig: settings.useCLIUserConfig)
         }
     }
 }

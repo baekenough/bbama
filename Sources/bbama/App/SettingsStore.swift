@@ -61,6 +61,9 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var provider: AIProviderKind = .claude
     var claudeCLIPath: String = "/opt/homebrew/bin/claude"
     var codexCLIPath: String = "/opt/homebrew/bin/codex"
+    /// When true, the CLIs load the user's own config (~/.claude/settings.json, ~/.codex/config.toml),
+    /// so local gateways such as ocx or magpie that are wired in there are used. Off by default (isolated runs).
+    var useCLIUserConfig: Bool = false
     /// Empty means "use the Bun bundled in the app" (falls back to a system Bun).
     var bunPath: String = ""
     var kordocWorkerPath: String = ""
@@ -119,6 +122,7 @@ extension BbamaSettings {
         provider = (try? c.decodeIfPresent(AIProviderKind.self, forKey: .provider)) ?? d.provider
         claudeCLIPath = (try? c.decodeIfPresent(String.self, forKey: .claudeCLIPath)) ?? d.claudeCLIPath
         codexCLIPath = (try? c.decodeIfPresent(String.self, forKey: .codexCLIPath)) ?? d.codexCLIPath
+        useCLIUserConfig = (try? c.decodeIfPresent(Bool.self, forKey: .useCLIUserConfig)) ?? d.useCLIUserConfig
         bunPath = (try? c.decodeIfPresent(String.self, forKey: .bunPath)) ?? d.bunPath
         kordocWorkerPath = (try? c.decodeIfPresent(String.self, forKey: .kordocWorkerPath)) ?? d.kordocWorkerPath
 

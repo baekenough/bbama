@@ -44,7 +44,8 @@ struct SearchOrchestrator: Sendable {
             return NaturalSearchOutcome(documents: [], fromCache: false, elapsedMs: 0, candidateCount: 0, isFullCatalog: true)
         }
 
-        let providerName = settings.provider.rawValue
+        // Gateway-routed results come from a different backend, so keep them in a separate cache bucket.
+        let providerName = settings.provider.rawValue + (settings.useCLIUserConfig ? "+user-config" : "")
         let modelName = settings.activeSearchModel
 
         // 1. Check local SQLite AI search cache first (0 tokens, <1ms!)

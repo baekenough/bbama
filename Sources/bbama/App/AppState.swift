@@ -446,7 +446,8 @@ final class AppState: ObservableObject {
             // ↩ pastes into the previous app; ⌘↩ only copies.
             let outcome = clipboardHistory.restore(entry, paste: !revealInFinder) { onRequestHideLauncher?() }
             switch outcome {
-            case .pasted: addLog("클립보드 기록 붙여넣기")
+            case .pasteRequested: addLog("클립보드 기록 붙여넣기 요청")
+            case .unavailable: addLog("기록이 만료되었거나 복사할 수 없습니다")
             case .copied: addLog("클립보드 기록 복사됨")
             case .copiedNeedsAccessibility:
                 addLog("클립보드 기록을 복사했습니다. 자동 붙여넣기는 손쉬운 사용 권한이 필요합니다 (⌘V로 붙여넣기).")

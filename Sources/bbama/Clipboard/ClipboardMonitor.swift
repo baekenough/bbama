@@ -9,7 +9,7 @@ import os
 protocol ClipboardPasteboard: AnyObject {
     var changeCount: Int { get }
     func readCapture() -> ClipboardCapture
-    func write(_ entry: ClipboardEntry)
+    func write(_ entry: ClipboardEntry) -> Bool
 }
 
 @MainActor
@@ -40,14 +40,14 @@ final class SystemClipboardPasteboard: ClipboardPasteboard {
         return ClipboardCapture(types: types, text: text, filePaths: files)
     }
 
-    func write(_ entry: ClipboardEntry) {
+    func write(_ entry: ClipboardEntry) -> Bool {
         pasteboard.clearContents()
         switch entry.kind {
         case .text:
-            pasteboard.setString(entry.text, forType: .string)
+            return pasteboard.setString(entry.text, forType: .string)
         case .files:
             let urls = entry.files.map { URL(fileURLWithPath: $0) as NSURL }
-            pasteboard.writeObjects(urls)
+            return pasteboard.writeObjects(urls)
         }
     }
 }
@@ -62,7 +62,8 @@ final class SystemClipboardPasteboard: ClipboardPasteboard {
 @MainActor
 final class ClipboardMonitor: ObservableObject {
     enum PasteOutcome: Equatable {
-        case pasted
+        case pasteRequested
+        case unavailable
         case copiedNeedsAccessibility
         case copied
     }
@@ -77,6 +78,7 @@ final class ClipboardMonitor: ObservableObject {
     private let sourceApp: @MainActor () -> (bundleID: String?, name: String?)
     private let tracksPreviousApp: Bool
     private var lastChangeCount: Int
+    private var nextExpiry = Date.distantFuture
     private var timer: Timer?
     private var loaded = false
     private var settingsCancellable: AnyCancellable?
@@ -130,10 +132,7 @@ final class ClipboardMonitor: ObservableObject {
         Self.pasteOnEnterForBadge = newSettings.pasteOnEnter
         if newSettings.enabled {
             loadIfNeeded()
-            // Retention may have been tightened: apply it to what is stored right away.
-            let before = history.entries.count
-            history.prune(settings: newSettings)
-            if history.entries.count != before { save() }
+            pruneAndPersist()
             if !wasEnabled || timer == nil { start() }
         } else {
             stop()
@@ -161,7 +160,13 @@ final class ClipboardMonitor: ObservableObject {
         ) { [weak self] note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             MainActor.assumeIsolated {
-                guard let self, let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+                guard let self else { return }
+                // A change spanning an app switch cannot be attributed reliably. Never
+                // read a pending payload copied in a potentially excluded application.
+                if !self.settings.excludedBundleIDs.isEmpty {
+                    self.lastChangeCount = self.pasteboard.changeCount
+                }
+                guard let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
                 self.previousApp = app
             }
         }
@@ -174,6 +179,7 @@ final class ClipboardMonitor: ObservableObject {
     private func stop() {
         timer?.invalidate()
         timer = nil
+        previousApp = nil
         if let activationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
             self.activationObserver = nil
@@ -184,12 +190,20 @@ final class ClipboardMonitor: ObservableObject {
     @discardableResult
     func poll(now: Date = Date()) -> ClipboardSkipReason? {
         guard settings.enabled else { return nil }
+        if now > nextExpiry { pruneAndPersist(now: now) }
         let count = pasteboard.changeCount
         guard count != lastChangeCount else { return nil }
         lastChangeCount = count
 
-        let capture = pasteboard.readCapture()
         let app = sourceApp()
+        if !settings.excludedBundleIDs.isEmpty {
+            guard let id = app.bundleID else { return .excludedApp("") }
+            if settings.excludedBundleIDs.contains(where: { $0.caseInsensitiveCompare(id) == .orderedSame }) {
+                return .excludedApp(id)
+            }
+        }
+        let capture = pasteboard.readCapture()
+        guard count == pasteboard.changeCount, app.bundleID == sourceApp().bundleID else { return .empty }
         let result = ClipboardPolicy.entry(
             for: capture,
             sourceBundleID: app.bundleID,
@@ -213,6 +227,7 @@ final class ClipboardMonitor: ObservableObject {
     func search(_ text: String, limit: Int = 30) -> [ClipboardEntry] {
         guard settings.enabled else { return [] }
         loadIfNeeded()
+        if Date() > nextExpiry { pruneAndPersist() }
         return history.search(text, limit: limit)
     }
 
@@ -220,7 +235,11 @@ final class ClipboardMonitor: ObservableObject {
     /// Accessibility is granted — pastes it into the app that was in front before the launcher opened.
     /// `hideLauncher` is called before switching apps.
     func restore(_ entry: ClipboardEntry, paste: Bool, hideLauncher: () -> Void) -> PasteOutcome {
-        pasteboard.write(entry)
+        guard settings.enabled else { return .unavailable }
+        if Date() > nextExpiry { pruneAndPersist() }
+        guard history.entries.contains(where: { $0.id == entry.id }), pasteboard.write(entry) else {
+            return .unavailable
+        }
         // Our own write must not come back as a new entry from another source.
         lastChangeCount = pasteboard.changeCount
         history.touch(id: entry.id)
@@ -228,29 +247,29 @@ final class ClipboardMonitor: ObservableObject {
 
         let target = previousApp
         hideLauncher()
-        let wantsPaste = paste && settings.pasteOnEnter
+        guard let target, !target.isTerminated, target.activate() else { return .copied }
+        guard paste && settings.pasteOnEnter else { return .copied }
         let trusted = AXIsProcessTrusted()
-        if let target, !target.isTerminated {
-            target.activate()
-        }
-        guard wantsPaste else { return .copied }
         guard trusted else { return .copiedNeedsAccessibility }
-        // Give the target app a moment to become key before sending ⌘V.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-            Self.postCommandV()
+        let written = lastChangeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            guard let self, self.settings.enabled, self.settings.pasteOnEnter,
+                  self.pasteboard.changeCount == written, !target.isTerminated,
+                  target.isActive, NSWorkspace.shared.frontmostApplication == target else { return }
+            Self.postCommandV(to: target.processIdentifier)
         }
-        return .pasted
+        return .pasteRequested
     }
 
-    private static func postCommandV() {
+    private static func postCommandV(to pid: pid_t) {
         let source = CGEventSource(stateID: .combinedSessionState)
         let vKey: CGKeyCode = 9 // kVK_ANSI_V
         let down = CGEvent(keyboardEventSource: source, virtualKey: vKey, keyDown: true)
         let up = CGEvent(keyboardEventSource: source, virtualKey: vKey, keyDown: false)
         down?.flags = .maskCommand
         up?.flags = .maskCommand
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
+        down?.postToPid(pid)
+        up?.postToPid(pid)
     }
 
     static var isAccessibilityTrusted: Bool { AXIsProcessTrusted() }
@@ -275,12 +294,24 @@ final class ClipboardMonitor: ObservableObject {
         if let data = try? Data(contentsOf: storeURL),
            let decoded = try? JSONDecoder.clipboard.decode(ClipboardHistoryList.self, from: data) {
             history = decoded
-            history.prune(settings: settings)
+            pruneAndPersist()
         }
         entryCount = history.entries.count
     }
 
+    private func pruneAndPersist(now: Date = Date()) {
+        let before = history.entries.count
+        history.prune(settings: settings, now: now)
+        if history.entries.count != before { save() } else { updateExpiry() }
+    }
+
+    private func updateExpiry() {
+        let age = Double(settings.effectiveMaxAgeDays) * 86_400
+        nextExpiry = history.entries.lazy.map(\.copiedAt).min()?.addingTimeInterval(age) ?? .distantFuture
+    }
+
     private func save() {
+        updateExpiry()
         entryCount = history.entries.count
         guard let data = try? JSONEncoder.clipboard.encode(history) else { return }
         let url = storeURL

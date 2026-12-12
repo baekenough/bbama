@@ -146,7 +146,7 @@ fn unit_arithmetic(q: &str) -> Option<MoneyRow> {
     let flush = |seg: &mut String, expr: &mut String| -> Option<()> {
         let t = seg.trim();
         if !t.is_empty() {
-            let v = parse_amount(t)?;
+            let v = parse_operand(t)?;
             expr.push_str(&v.to_string());
         }
         seg.clear();
@@ -216,6 +216,11 @@ fn small_unit(c: char) -> Option<i128> {
 /// Parse a single amount: digits (commas/decimal allowed), Korean units, optional `원`/`₩`/`krw`.
 /// Results are whole 원; a fractional result is rejected.
 pub fn parse_amount(s: &str) -> Option<i128> {
+    parse_operand(s).filter(|&v| v > 0)
+}
+
+// Zero is a valid operand even though standalone amounts must be positive.
+fn parse_operand(s: &str) -> Option<i128> {
     let mut t: String = s.trim().to_string();
     for suffix in ["원", "krw", "KRW"] {
         if let Some(x) = t.strip_suffix(suffix) {
@@ -265,7 +270,7 @@ pub fn parse_amount(s: &str) -> Option<i128> {
                     return None; // 만 … 억 is out of order
                 }
             }
-            let g = group + num.take().unwrap_or(if group == 0 { SCALE } else { 0 });
+            let g = group.checked_add(num.take().unwrap_or(if group == 0 { SCALE } else { 0 }))?;
             total = total.checked_add(g.checked_mul(m)?)?;
             group = 0;
             last_big = Some(m);
@@ -274,7 +279,7 @@ pub fn parse_amount(s: &str) -> Option<i128> {
         }
         i += 1;
     }
-    let tail = group + num.unwrap_or(0);
+    let tail = group.checked_add(num.unwrap_or(0))?;
     if tail != 0 {
         // `1억2천` → 2천 belongs to 만; `1조5천` → 5천 belongs to 억. Plain digits after a big unit
         // (`1억 5000`) and anything after 만 stay as written.
@@ -288,7 +293,7 @@ pub fn parse_amount(s: &str) -> Option<i128> {
     if !saw_unit && t.contains('.') && total % SCALE != 0 {
         return None;
     }
-    if total % SCALE != 0 || total <= 0 {
+    if total % SCALE != 0 || total < 0 {
         return None;
     }
     let v = total / SCALE;
@@ -405,6 +410,14 @@ mod tests {
 
     fn res(q: &str) -> Vec<String> {
         evaluate(q).into_iter().map(|r| r.1).collect()
+    }
+
+    #[test]
+    fn zero_operands_do_not_relax_amount_validation() {
+        assert_eq!(res("1억 * 0"), vec!["0"]);
+        assert_eq!(res("0 + 1만"), vec!["10,000"]);
+        assert!(res("1억 / 0").is_empty());
+        assert_eq!(parse_amount("0원"), None);
     }
 
     #[test]

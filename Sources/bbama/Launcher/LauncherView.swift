@@ -22,7 +22,11 @@ struct LauncherView: View {
                 )
                 .frame(height: state.isAISearching ? 1.5 : 1)
                 .animation(.easeInOut(duration: 0.25), value: state.isAISearching)
-            resultsList
+            if let preview = state.textPreview {
+                TextPreviewPane(session: preview, onClose: { state.closeTextPreview() })
+            } else {
+                resultsList
+            }
             Divider().opacity(0.28)
             footerBar
         }
@@ -45,6 +49,7 @@ struct LauncherView: View {
                 )
         )
         .background(ShortcutMonitorView(state: state))
+        .overlay(FileActionMenuOverlay(state: state))
     }
 
     private var searchHeader: some View {
@@ -197,6 +202,8 @@ struct LauncherView: View {
                         .padding(.bottom, 4)
                     }
 
+                    SearchFilterChipsBar(chips: state.activeSearchFilters)
+
                     if state.rows.isEmpty && !state.isAISearching {
                         emptyPlaceholder
                     } else {
@@ -253,11 +260,14 @@ struct LauncherView: View {
     private func sectionCategory(for row: LauncherRow) -> String? {
         switch row {
         case .aiTrigger: return nil
+        case .clipboard: return "클립보드 기록"
         case .aiDocument: return "AI 자연어 추천"
+        case .webSearch: return "웹 검색"
         case .instant(let item):
             switch item {
             case .calculator: return "계산기"
             case .app: return "애플리케이션"
+            case .folder: return "폴더"
             case .document:
                 return state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? "최근 문서"
@@ -276,9 +286,9 @@ struct LauncherView: View {
                     .font(.system(size: 24, weight: .medium))
                     .foregroundStyle(.secondary)
             }
-            Text(state.query.isEmpty
+            Text(ClipboardSearch.emptyStateText(query: state.query, enabled: state.clipboardHistory.isEnabled) ?? (state.query.isEmpty
                  ? "문서 \(state.stats.ok_documents)개 인덱싱됨 · 기억 카드 \(state.stats.memory_card_count)개"
-                 : "Tab 또는 Enter로 \(state.settingsStore.settings.provider.shortName) 자연어 검색을 실행하세요")
+                 : "Tab 또는 Enter로 \(state.settingsStore.settings.provider.shortName) 자연어 검색을 실행하세요"))
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
             Text("예: \"작년에 받은 견적서 뭐였지\" · \"ㅋㅋㅇ\" · \"1200 * 12\"")
@@ -307,15 +317,26 @@ struct LauncherView: View {
                         .lineLimit(1)
                 }
             }
+            keyHint("⌘K", "동작")
 
             Spacer()
 
-            HStack(spacing: 9) {
-                keyHint("↩", "열기")
-                keyHint("⌘↩", "폴더")
-                keyHint("⌘Y", "미리보기")
-                keyHint("Tab", "AI")
-                keyHint("⇧Tab", "강제")
+            if state.textPreview != nil {
+                HStack(spacing: 9) {
+                    keyHint("↩", "열기")
+                    keyHint("⌘↩", "폴더")
+                    keyHint("↑↓", "다른 문서")
+                    keyHint("⌘Y", "닫기")
+                    keyHint("⎋", "닫기")
+                }
+            } else {
+                HStack(spacing: 9) {
+                    keyHint("↩", "열기")
+                    keyHint("⌘↩", "폴더")
+                    keyHint("⌘Y", "미리보기")
+                    keyHint("Tab", "AI")
+                    keyHint("⇧Tab", "강제")
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -624,6 +645,7 @@ private struct LauncherRowView: View {
                 secondaryLine
             }
             Spacer(minLength: 8)
+            DuplicateCopiesBadge(row: row, isSelected: isSelected)
             trailingBadge
         }
         .padding(.horizontal, 12)
@@ -682,6 +704,9 @@ private struct LauncherRowView: View {
                     .foregroundStyle(LinearGradient(colors: [.purple, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
             }
 
+        case .clipboard(let entry):
+            ClipboardRowViews.icon(entry, appScanner: appScanner)
+
         case .aiDocument(let doc):
             Image(nsImage: appScanner.icon(for: doc.path))
                 .resizable()
@@ -704,10 +729,23 @@ private struct LauncherRowView: View {
                     .resizable()
                     .frame(width: 30, height: 30)
 
+            case .folder(let path, _, _, _, _):
+                FolderRowIcon(path: path, appScanner: appScanner)
+
             case .document(_, let path, _, _, _, _, _, _, _):
                 Image(nsImage: appScanner.icon(for: path))
                     .resizable()
                     .frame(width: 30, height: 30)
+            }
+
+        case .webSearch:
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.blue.opacity(0.16))
+                    .frame(width: 30, height: 30)
+                Image(systemName: "globe")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.blue)
             }
         }
     }
@@ -720,6 +758,9 @@ private struct LauncherRowView: View {
             Text("\(provider)로 내 문서에서 찾기: \"\(displayQuery)\"")
                 .font(.system(size: 13.5, weight: .semibold))
                 .lineLimit(1)
+
+        case .clipboard(let entry):
+            ClipboardRowViews.title(entry)
 
         case .aiDocument(let doc):
             HStack(spacing: 6) {
@@ -746,6 +787,11 @@ private struct LauncherRowView: View {
                     .font(.system(size: 13.5, weight: .medium))
                     .lineLimit(1)
 
+            case .folder(_, let name, _, _, _):
+                Text(name)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .lineLimit(1)
+
             case .document(_, _, let filename, _, let ext, _, _, _, _):
                 HStack(spacing: 6) {
                     Text(filename)
@@ -754,6 +800,11 @@ private struct LauncherRowView: View {
                     extBadge(ext)
                 }
             }
+
+        case .webSearch(let match):
+            Text("\(match.name)에서 ‘\(match.text)’ 검색")
+                .font(.system(size: 13.5, weight: .semibold))
+                .lineLimit(1)
         }
     }
 
@@ -765,6 +816,9 @@ private struct LauncherRowView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+
+        case .clipboard(let entry):
+            ClipboardRowViews.detail(entry)
 
         case .aiDocument(let doc):
             VStack(alignment: .leading, spacing: 2) {
@@ -789,6 +843,21 @@ private struct LauncherRowView: View {
                 Text("Enter를 눌러 계산 결과 복사")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+
+            case .folder(_, _, let parentPath, let docCount, _):
+                HStack(spacing: 5) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                    Text(breadcrumb(parentPath))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text("· \(FolderRowText.docCountLabel(docCount))")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
 
             case .app(_, _, let path, _, _):
                 Text(path)
@@ -823,6 +892,12 @@ private struct LauncherRowView: View {
                     }
                 }
             }
+
+        case .webSearch(let match):
+            Text("Enter를 눌러 브라우저에서 열기 · \(match.url.host ?? "")")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
     }
 
@@ -837,6 +912,9 @@ private struct LauncherRowView: View {
                 .padding(.vertical, 3)
                 .background(Color.purple.opacity(0.14))
                 .clipShape(Capsule())
+
+        case .clipboard:
+            ClipboardRowViews.badge(pasteOnEnter: ClipboardMonitor.pasteOnEnterForBadge)
 
         case .aiDocument(let doc):
             HStack(spacing: 4) {
@@ -862,6 +940,15 @@ private struct LauncherRowView: View {
                 .background(Color.primary.opacity(0.06))
                 .clipShape(Capsule())
 
+        case .instant(.folder):
+            Text("폴더")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.blue)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.blue.opacity(0.12))
+                .clipShape(Capsule())
+
         case .instant(.calculator):
             Text("계산")
                 .font(.system(size: 10, weight: .medium))
@@ -873,6 +960,15 @@ private struct LauncherRowView: View {
 
         case .instant(.document):
             EmptyView()
+
+        case .webSearch:
+            Text("웹 ↩")
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(.blue)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.blue.opacity(0.12))
+                .clipShape(Capsule())
         }
     }
 
@@ -950,10 +1046,28 @@ private struct ShortcutMonitorView: NSViewRepresentable {
             guard NSApp.keyWindow is LauncherPanel else { return event }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
+            if state.textPreview != nil {
+                let responder = NSApp.keyWindow?.firstResponder as? NSTextView
+                let inSearchField = responder?.isFieldEditor ?? false
+                switch event.keyCode {
+                case 53: // Esc -> back to the results list (instead of hiding the launcher)
+                    if inSearchField, responder?.hasMarkedText() == true { return event }
+                    state.closeTextPreview()
+                    return nil
+                case 36, 76: // Return while the preview text has focus -> open / reveal like the list
+                    if !inSearchField {
+                        state.activateSelected(revealInFinder: flags.contains(.command))
+                        return nil
+                    }
+                default:
+                    break
+                }
+            }
+
             if flags.contains(.command) {
                 switch event.keyCode {
-                case 16: // Cmd+Y -> Quick Look
-                    state.quickLookSelected()
+                case 16: // Cmd+Y -> Quick Look / text preview; Shift+Cmd+Y -> text preview for any indexed doc
+                    state.quickLookSelected(forceText: flags.contains(.shift))
                     return nil
                 case 8: // Cmd+C -> Copy path when no text selected in search field
                     if let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
@@ -968,6 +1082,11 @@ private struct ShortcutMonitorView: NSViewRepresentable {
                 default:
                     break
                 }
+            }
+            // ⌥↩ on a row with identical copies -> pick which location to open
+            if flags == [.option], event.keyCode == 36 || event.keyCode == 76,
+               state.showDuplicateCopiesMenu() {
+                return nil
             }
             return event
         }

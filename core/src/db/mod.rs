@@ -21,6 +21,65 @@ pub enum DbError {
 
 pub type DbResult<T> = Result<T, DbError>;
 
+#[cfg(test)]
+mod retry_legacy_doc_tests {
+    use super::Database;
+    use crate::models::ParseFailureInput;
+
+    #[test]
+    fn failed_doc_and_rtf_are_requeued_once() {
+        let dir = std::env::temp_dir().join(format!("bbama-retry-doc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("index.db");
+        let _ = std::fs::remove_file(&db_path);
+        let mk = |name: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, b"x").unwrap();
+            p.to_string_lossy().to_string()
+        };
+        let doc = mk("old.doc");
+        let rtf = mk("memo.rtf");
+        let pdf = mk("locked.pdf");
+        {
+            let mut db = Database::open(&db_path).unwrap();
+            for (p, e) in [
+                (&doc, "FileHeader 스트림 없음"),
+                (&rtf, "지원하지 않는 파일 형식입니다."),
+                (&pdf, "암호로 보호된 PDF 파일입니다"),
+            ] {
+                db.mark_parse_failed(&ParseFailureInput {
+                    path: p.clone(),
+                    home_path: dir.to_string_lossy().to_string(),
+                    error: e.into(),
+                })
+                .unwrap();
+            }
+            // The rows were written after this database's one-time migration ran: rewind it.
+            db.conn
+                .execute("DELETE FROM app_meta WHERE key = 'retry_legacy_doc_v1'", [])
+                .unwrap();
+        }
+        let mtime = |db: &Database, p: &str| -> f64 {
+            db.conn
+                .query_row("SELECT mtime FROM documents WHERE path = ?1", [p], |r| r.get(0))
+                .unwrap()
+        };
+        let db = Database::open(&db_path).unwrap();
+        assert_eq!(mtime(&db, &doc), 0.0);
+        assert_eq!(mtime(&db, &rtf), 0.0);
+        assert!(mtime(&db, &pdf) > 0.0, "other failures stay skipped");
+        db.conn
+            .execute("UPDATE documents SET mtime = 5 WHERE path = ?1", [&doc])
+            .unwrap();
+        drop(db);
+
+        // Runs only once: a file that fails again is not re-queued on every launch.
+        let db = Database::open(&db_path).unwrap();
+        assert_eq!(mtime(&db, &doc), 5.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 pub struct Database {
     pub conn: Connection,
     pub path: PathBuf,
@@ -256,7 +315,29 @@ impl Database {
             "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('ai_cache_total_hits', '0')",
             [],
         )?;
+        // One-time: old Word (.doc) and RTF files always failed before the app read them with
+        // textutil. The scanner skips unchanged failed files, so give them one more try
+        // (mtime 0 never matches the real file).
+        if self.get_meta_i64("retry_legacy_doc_v1", 0)? < 1 {
+            self.conn.execute(
+                "UPDATE documents SET mtime = 0 WHERE parse_status = 'failed' AND ext IN ('doc', 'rtf')",
+                [],
+            )?;
+            self.bump_meta_i64("retry_legacy_doc_v1", 1)?;
+        }
         self.migrate_nfd_to_nfc_if_needed()?;
+        // One-time: image-heavy .xlsx files used to fail kordoc's ZIP entry/size guards. The
+        // worker now drops images before parsing, so give those failures one more try (the
+        // scanner skips unchanged failed files, and mtime 0 never matches the real file).
+        if self.get_meta_i64("retry_large_xlsx_v1", 0)? < 1 {
+            self.conn.execute(
+                "UPDATE documents SET mtime = 0
+                 WHERE parse_status = 'failed' AND ext = 'xlsx'
+                   AND (parse_error LIKE 'ZIP 엔트리 수 초과%' OR parse_error LIKE 'ZIP 비압축 크기 초과%')",
+                [],
+            )?;
+            self.bump_meta_i64("retry_large_xlsx_v1", 1)?;
+        }
         Ok(())
     }
 
@@ -465,4 +546,63 @@ pub fn civil_from_days(z: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
+#[cfg(test)]
+mod retry_large_xlsx_tests {
+    use super::Database;
+    use crate::models::ParseFailureInput;
+
+    #[test]
+    fn failed_large_xlsx_are_requeued_once() {
+        let dir = std::env::temp_dir().join(format!("bbama-retry-xlsx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("index.db");
+        let _ = std::fs::remove_file(&db_path);
+        let mk = |name: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, b"x").unwrap();
+            p.to_string_lossy().to_string()
+        };
+        let big = mk("big.xlsx");
+        let huge = mk("huge.xlsx");
+        let locked = mk("locked.xlsx");
+        let pdf = mk("other.pdf");
+        {
+            let mut db = Database::open(&db_path).unwrap();
+            for (p, e) in [
+                (&big, "ZIP 엔트리 수 초과: 948 (최대 500)"),
+                (&huge, "ZIP 비압축 크기 초과: 324.9MB (최대 100MB)"),
+                (&locked, "FileHeader 스트림 없음"),
+                (&pdf, "ZIP 엔트리 수 초과: 600 (최대 500)"),
+            ] {
+                db.mark_parse_failed(&ParseFailureInput {
+                    path: p.clone(),
+                    home_path: dir.to_string_lossy().to_string(),
+                    error: e.into(),
+                })
+                .unwrap();
+            }
+            // The rows were written after this database's one-time migration ran: rewind it.
+            db.conn.execute("DELETE FROM app_meta WHERE key = 'retry_large_xlsx_v1'", []).unwrap();
+        }
+        let mtime = |db: &Database, p: &str| -> f64 {
+            db.conn.query_row("SELECT mtime FROM documents WHERE path = ?1", [p], |r| r.get(0)).unwrap()
+        };
+        let db = Database::open(&db_path).unwrap();
+        assert_eq!(mtime(&db, &big), 0.0);
+        assert_eq!(mtime(&db, &huge), 0.0);
+        assert!(mtime(&db, &locked) > 0.0, "other failures stay skipped");
+        assert!(mtime(&db, &pdf) > 0.0, "only xlsx");
+        assert_eq!(db.get_meta_i64("retry_large_xlsx_v1", 0).unwrap(), 1);
+        drop(db);
+
+        // Runs only once: a file that fails again is not re-queued on every launch.
+        let db = Database::open(&db_path).unwrap();
+        db.conn.execute("UPDATE documents SET mtime = 5 WHERE path = ?1", [&big]).unwrap();
+        drop(db);
+        let db = Database::open(&db_path).unwrap();
+        assert_eq!(mtime(&db, &big), 5.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -4,10 +4,13 @@ use std::time::Instant;
 
 use crate::db::{Database, DbResult, graph};
 use crate::models::{InstantItem, InstantSearchRequest, InstantSearchResponse};
-use crate::search::{calculator, hangul};
+use crate::search::{calculator, filters, hangul};
 
 /// Flat bonus for a document that contains the whole multi-token query as one exact string.
 const PHRASE_MATCH_BONUS: f64 = 600.0;
+
+/// Folder rows (`kind: "folder"`) mixed into the instant results.
+pub mod folders;
 
 pub fn instant_search(
     db: &Database,
@@ -15,6 +18,14 @@ pub fn instant_search(
 ) -> DbResult<InstantSearchResponse> {
     let started = Instant::now();
     let normalized_query = hangul::normalize_hangul_nfc(req.query.trim());
+    // Date / folder filters (`최근7일`, `폴더:위탁`) take a separate document-only path. Korean type keys
+    // (`엑셀:`) are rewritten into extension words for the filter below; other queries are untouched.
+    let parsed = filters::parse(&normalized_query, req.utc_offset_secs.unwrap_or(0), crate::db::now_unix());
+    // A complete date expression can also start with a standalone filter token (오늘 + 1일).
+    if parsed.is_active() && crate::search::dates::evaluate(&normalized_query).is_empty() {
+        return filters::filtered_search(db, &parsed, req.limit.clamp(1, 30), started);
+    }
+    let normalized_query = parsed.rewritten.unwrap_or(normalized_query);
     let (exts, rest_query) = split_ext_filters(&normalized_query);
     let query = rest_query.as_str();
     let limit = req.limit.clamp(1, 30);
@@ -23,6 +34,7 @@ pub fn instant_search(
         // Filter words only (`.pdf`): newest documents with those extensions.
         return Ok(InstantSearchResponse {
             items: recent_documents_by_ext(db, &exts, limit)?,
+            filters: Vec::new(),
             suggest_ai: false,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         });
@@ -33,12 +45,22 @@ pub fn instant_search(
         let recent = recent_documents(db, limit.min(8))?;
         return Ok(InstantSearchResponse {
             items: recent,
+            filters: Vec::new(),
             suggest_ai: false,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         });
     }
 
     let mut items: Vec<(f64, InstantItem)> = Vec::new();
+
+    // 0. Korean money helpers (부가세 split/gross-up, 한글 금액, 1억2천-style units) as calculator rows.
+    //    Like the calculator, hidden while an extension filter is present (documents only).
+    if exts.is_empty() {
+        for (idx, (expression, result)) in crate::search::money::evaluate(query).into_iter().enumerate() {
+            let score = 2000.0 - idx as f64 * 0.01;
+            items.push((score, InstantItem::Calculator { expression, result, score }));
+        }
+    }
 
     // 1. Calculator (documents only when an extension filter is present)
     let calc = if exts.is_empty() {
@@ -55,6 +77,14 @@ pub fn instant_search(
                 score: 2000.0,
             },
         ));
+    }
+
+    // 1b. Date calculator (오늘+45일, 12/30까지, +10영업일) as calculator rows.
+    if exts.is_empty() {
+        for (idx, (expression, result)) in crate::search::dates::evaluate(query).into_iter().enumerate() {
+            let score = 1999.0 - idx as f64 * 0.01;
+            items.push((score, InstantItem::Calculator { expression, result, score }));
+        }
     }
 
     // 2. App launcher fuzzy matching (including Korean choseong)
@@ -86,6 +116,12 @@ pub fn instant_search(
         }
     }
 
+    // 2b. Folders holding indexed documents, at most a few rows (search::folders).
+    //     Like apps and the calculator, hidden while an extension filter is present.
+    if req.include_folders && exts.is_empty() {
+        items.extend(folders::folder_rows(db, query)?);
+    }
+
     // 3. Document search: FTS5 (trigram) + short-token LIKE + Graph boost
     let doc_hits = search_documents_hybrid_filtered(db, query, limit, &exts)?;
     for (score, item) in doc_hits {
@@ -106,6 +142,7 @@ pub fn instant_search(
 
     Ok(InstantSearchResponse {
         items: final_items,
+        filters: Vec::new(),
         suggest_ai,
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
     })
@@ -603,7 +640,9 @@ mod tests {
         let res = instant_search(
             db,
             &InstantSearchRequest {
+                include_folders: true,
                 query: query.to_string(),
+                utc_offset_secs: None,
                 apps: vec![],
                 limit: 10,
             },
@@ -803,7 +842,9 @@ mod tests {
         instant_search(
             db,
             &InstantSearchRequest {
+                include_folders: true,
                 query: query.to_string(),
+                utc_offset_secs: None,
                 apps,
                 limit: 10,
             },

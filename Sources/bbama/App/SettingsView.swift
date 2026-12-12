@@ -79,6 +79,10 @@ struct SettingsView: View {
             state?.onHotkeyRecordingChanged?(recording)
         }
         recorder.start { shortcut in
+            // Request consent only for an explicit choice, never at launch or on cancel.
+            if shortcut.isDoubleTap {
+                _ = HotkeyManager.isAccessibilityTrusted(prompt: true)
+            }
             settingsStore.settings.customHotkey = shortcut
         }
     }

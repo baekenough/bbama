@@ -103,6 +103,7 @@ struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
 
     /// A global hotkey needs ⌘, ⌥ or ⌃ (⇧ alone would swallow normal typing); F-keys may stand alone.
     var isValidGlobalHotkey: Bool {
+        guard UInt16(exactly: keyCode) != nil else { return false }
         if isDoubleTap { return Self.doubleTapSymbols[Int(keyCode)] != nil }
         let required = UInt32(cmdKey) | UInt32(optionKey) | UInt32(controlKey)
         if Self.modifierOnlyKeyCodes.contains(Int(keyCode)) { return false }
@@ -170,7 +171,8 @@ struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
 
     /// Character produced by `keyCode` (no modifiers) on the current ASCII-capable keyboard layout.
     static func asciiLayoutCharacter(forKeyCode keyCode: UInt32) -> String? {
-        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+        guard let code = UInt16(exactly: keyCode),
+              let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
               let rawData = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
         let data = Unmanaged<CFData>.fromOpaque(rawData).takeUnretainedValue() as Data
         var deadKeyState: UInt32 = 0
@@ -179,8 +181,8 @@ struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
         let status = data.withUnsafeBytes { buffer -> OSStatus in
             guard let layout = buffer.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return -1 }
             return UCKeyTranslate(
-                layout, UInt16(keyCode), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
-                OptionBits(kUCKeyTranslateNoDeadKeysBit), &deadKeyState, chars.count, &length, &chars
+                layout, code, UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeyState, chars.count, &length, &chars
             )
         }
         guard status == noErr, length > 0 else { return nil }
@@ -296,6 +298,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         webSearchKeywords = field(.webSearchKeywords, webSearchKeywords)
         hotkeyPreset = field(.hotkeyPreset, hotkeyPreset)
         customHotkey = field(.customHotkey, customHotkey)
+        if customHotkey?.isValidGlobalHotkey == false { customHotkey = nil }
         extraExcludedDirs = field(.extraExcludedDirs, extraExcludedDirs)
         allowedExtensions = field(.allowedExtensions, allowedExtensions)
         collapseDuplicates = field(.collapseDuplicates, collapseDuplicates)

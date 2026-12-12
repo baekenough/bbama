@@ -105,16 +105,22 @@ enum HotkeyConflictCheck {
     static let conflictStatus: OSStatus = OSStatus(eventHotKeyExistsErr)
 
     /// `attempt(options)` performs the registration with the given options and returns its status.
-    static func register(_ attempt: (OptionBits) -> OSStatus) -> Outcome {
+    static func register(releaseProbe: () -> OSStatus, _ attempt: (OptionBits) -> OSStatus) -> Outcome {
         let exclusive = attempt(exclusiveOptions)
         if exclusive == noErr {
-            return Outcome(status: noErr, registered: true, exclusive: true)
+            // Keep exclusive ownership only for the probe, never for normal use.
+            let released = releaseProbe()
+            guard released == noErr else {
+                return Outcome(status: released, registered: true, exclusive: true)
+            }
+            let normal = attempt(0)
+            return Outcome(status: normal, registered: normal == noErr, exclusive: false)
         }
         guard exclusive == OSStatus(eventHotKeyExistsErr) else {
             return Outcome(status: exclusive, registered: false, exclusive: false)
         }
         let normal = attempt(0)
-        return Outcome(status: conflictStatus, registered: normal == noErr, exclusive: false)
+        return Outcome(status: normal == noErr ? conflictStatus : normal, registered: normal == noErr, exclusive: false)
     }
 }
 
@@ -171,7 +177,12 @@ final class HotkeyManager {
         )
 
         let hotKeyID = EventHotKeyID(signature: OSType(0x4242_4D41), id: 1) // 'BBMA'
-        let outcome = HotkeyConflictCheck.register { options in
+        let outcome = HotkeyConflictCheck.register(releaseProbe: {
+            guard let ref = hotKeyRef else { return OSStatus(paramErr) }
+            let result = UnregisterEventHotKey(ref)
+            if result == noErr { hotKeyRef = nil }
+            return result
+        }) { options in
             var ref: EventHotKeyRef?
             let status = RegisterEventHotKey(
                 shortcut.keyCode,
@@ -194,24 +205,24 @@ final class HotkeyManager {
     /// The global monitor only receives key events once bbama is trusted for Accessibility.
     private func registerDoubleTap(_ shortcut: HotkeyShortcut) -> OSStatus {
         detector = DoubleTapDetector(target: shortcut.doubleTapFlag)
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { event in
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { event in
             MainActor.assumeIsolated {
                 HotkeyManager.sharedInstance?.handleDoubleTapEvent(event)
             }
         }
         // Also watch while bbama's own windows are focused (global monitors skip those events).
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { event in
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { event in
             MainActor.assumeIsolated {
                 HotkeyManager.sharedInstance?.handleDoubleTapEvent(event)
             }
             return event
         }
-        return Self.isAccessibilityTrusted(prompt: true) ? noErr : Self.accessibilityRequiredStatus
+        return Self.isAccessibilityTrusted(prompt: false) ? noErr : Self.accessibilityRequiredStatus
     }
 
     private func handleDoubleTapEvent(_ event: NSEvent) {
         guard detector != nil else { return }
-        if event.type == .keyDown {
+        if event.type != .flagsChanged {
             detector?.keyDown()
             return
         }

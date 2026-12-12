@@ -31,8 +31,9 @@ final class HotkeyRecorderModel: ObservableObject {
         isRecording = true
         onRecordingChanged?(true)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+            guard let self else { return event }
             MainActor.assumeIsolated {
-                self?.handle(event)
+                self.handle(event)
             }
             // Swallow every key while recording so combinations like ⌘W or ⌘Q do not act on the window.
             return nil

@@ -6,6 +6,12 @@ struct FileActionTarget: Equatable {
     let isApp: Bool
 
     var url: URL { URL(fileURLWithPath: path) }
+    // A path may be replaced after opening the menu. Check again before modifying it.
+    var canModify: Bool {
+        guard !isApp, let attributes = try? FileManager.default.attributesOfItem(atPath: path) else { return false }
+        return attributes[.type] as? FileAttributeType == .typeRegular
+    }
+
     var displayName: String { (path as NSString).lastPathComponent }
 }
 
@@ -54,12 +60,12 @@ enum FileAction: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Actions offered for a target. Apps are launched, revealed or have their path copied only:
+    /// Actions offered for a target. Apps, folders and links are launched, revealed or have their path copied only:
     /// renaming or trashing an application bundle from a launcher is too easy to do by accident.
     /// A document that no longer exists on disk only offers its path.
     static func actions(for target: FileActionTarget, fileExists: Bool) -> [FileAction] {
         guard fileExists else { return [.copyPath] }
-        if target.isApp { return [.open, .reveal, .copyPath] }
+        if !target.canModify { return [.open, .reveal, .copyPath] }
         return [.open, .openWith, .reveal, .copyFile, .copyPath, .rename, .trash, .share]
     }
 }

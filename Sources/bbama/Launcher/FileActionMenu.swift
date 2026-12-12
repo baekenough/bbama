@@ -86,6 +86,10 @@ struct FileActionMenuOverlay: View {
 
     private func perform(_ action: FileAction) {
         guard let target = model.target else { return }
+        if (action == .trash || action == .rename) && !target.canModify {
+            closeAndRefocus()
+            return
+        }
         let url = target.url
         switch action {
         case .open, .reveal:
@@ -158,6 +162,10 @@ struct FileActionMenuOverlay: View {
         case .unchanged:
             model.back()
         case .rename(let dest):
+            guard target.canModify else {
+                model.renameError = "파일이 변경되었습니다. 다시 선택하세요"
+                return
+            }
             do {
                 try FileManager.default.moveItem(at: target.url, to: dest)
                 state.aiStatusText = "이름 바꿈: \(dest.lastPathComponent)"
@@ -503,6 +511,7 @@ private struct FileActionKeyMonitor: NSViewRepresentable {
             case 125: model.move(1)
             case 126: model.move(-1)
             case 36, 76:
+                guard !event.isARepeat else { return nil }
                 switch model.mode {
                 case .actions where model.actions.indices.contains(model.highlighted):
                     parent.onPerform(model.highlighted)

@@ -27,6 +27,10 @@ struct LauncherTests {
         }
         precondition(calls == ["probe", "release", "normal"])
         precondition(registration.registered && !registration.exclusive)
+        let folder = FileActionTarget(path: FileManager.default.temporaryDirectory.path, isApp: false)
+        precondition(FileAction.actions(for: folder, fileExists: true) == [.open, .reveal, .copyPath])
+        let file = FileActionTarget(path: #filePath, isApp: false)
+        precondition(file.canModify && !FileActionTarget(path: file.path, isApp: true).canModify)
         print("Launcher regressions passed")
     }
 }

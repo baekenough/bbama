@@ -12,7 +12,6 @@
 //! first folder that branches (or holds documents) and everything below it is listed. Documents
 //! outside the home folder are handled the same way from their first path component.
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::path::{Component, Path, PathBuf};
@@ -51,34 +50,6 @@ struct Node {
     direct: i64,
     total: i64,
     children: Vec<String>,
-}
-
-thread_local! {
-    /// `include_folders` of the instant-search request being served on this thread.
-    static INCLUDE_FOLDERS: Cell<bool> = const { Cell::new(true) };
-}
-
-/// Reads `include_folders` from the instant-search request JSON (missing key or bad JSON = true)
-/// so the request struct itself stays unchanged. The FFI calls this right before
-/// `instant::instant_search`, which consumes it with [`take_include_folders`].
-pub fn note_request_options(req_json: &str) {
-    #[derive(serde::Deserialize)]
-    struct Opts {
-        #[serde(default = "yes")]
-        include_folders: bool,
-    }
-    fn yes() -> bool {
-        true
-    }
-    let include = serde_json::from_str::<Opts>(req_json)
-        .map(|o| o.include_folders)
-        .unwrap_or(true);
-    INCLUDE_FOLDERS.with(|c| c.set(include));
-}
-
-/// The flag noted for the current request, reset to the default (on) for the next one.
-pub fn take_include_folders() -> bool {
-    INCLUDE_FOLDERS.with(|c| c.replace(true))
 }
 
 /// Folder rows for the instant launcher, scored on the same scale as documents and apps
@@ -139,7 +110,7 @@ fn cached_folders(db: &Database) -> DbResult<Arc<Vec<FolderEntry>>> {
         return Ok(Arc::new(collect_folders(db)?));
     }
     let (count, max_id, max_indexed): (i64, i64, f64) = db.conn.query_row(
-        "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(indexed_at), 0) FROM documents",
+        "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(indexed_at), 0) FROM documents WHERE parse_status = 'ok'",
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
@@ -219,7 +190,7 @@ fn is_excluded_component(name: &str) -> bool {
 pub fn collect_folders(db: &Database) -> DbResult<Vec<FolderEntry>> {
     let mut stmt = db
         .conn
-        .prepare("SELECT folder_path, COUNT(*), MIN(path) FROM documents GROUP BY folder_path")?;
+        .prepare("SELECT folder_path, COUNT(*), MIN(path) FROM documents WHERE parse_status = 'ok' GROUP BY folder_path")?;
     let groups: Vec<(String, i64, String)> = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
@@ -458,11 +429,12 @@ mod tests {
     fn instant_search_interleaves_capped_folders_without_reordering_documents() {
         let fx = fixture(line!().to_string().as_str());
         let db = &fx.db;
-        let req = request("위탁", 12, true);
-        note_request_options(r#"{"include_folders":false}"#);
+        let mut req = request("위탁", 12, true);
+        req.include_folders = false;
         let plain = instant::instant_search(db, &req).unwrap();
         assert!(plain.items.iter().all(|i| !matches!(i, InstantItem::Folder { .. })));
-        // The flag is consumed: the next request is back to the default (on).
+        assert!(!req.clone().include_folders);
+        req.include_folders = true;
         let merged = instant::instant_search(db, &req).unwrap();
         let folders: Vec<&InstantItem> = merged
             .items
@@ -500,13 +472,25 @@ mod tests {
 
     #[test]
     fn request_flag_defaults_to_on() {
-        note_request_options(r#"{"query":"a","apps":[],"limit":5}"#);
-        assert!(take_include_folders());
-        note_request_options(r#"{"query":"a","include_folders":false}"#);
-        assert!(!take_include_folders());
-        assert!(take_include_folders(), "reset after one request");
-        note_request_options("not json");
-        assert!(take_include_folders());
+        let default = request("a", 5, false);
+        assert!(default.include_folders);
+        let hidden: InstantSearchRequest = serde_json::from_str(
+            r#"{"query":"a","include_folders":false}"#,
+        ).unwrap();
+        assert!(!hidden.include_folders);
+    }
+
+    #[test]
+    fn counts_only_searchable_documents() {
+        let mut db = Database::open_in_memory().unwrap();
+        let root = std::env::temp_dir().join(format!("bbama_failed_folder_{}", std::process::id()));
+        let home = root.to_string_lossy();
+        add_file(&mut db, &home, &format!("{home}/HiddenOnly/bad.md"), "bad");
+        db.conn.execute("UPDATE documents SET parse_status = 'failed'", []).unwrap();
+        assert!(collect_folders(&db).unwrap().is_empty());
+        add_file(&mut db, &home, &format!("{home}/HiddenOnly/good.md"), "good");
+        assert_eq!(collect_folders(&db).unwrap()[0].doc_count, 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -151,6 +151,12 @@ pub struct InstantSearchRequest {
     pub apps: Vec<AppEntryInput>,
     #[serde(default = "default_instant_limit")]
     pub limit: usize,
+    #[serde(default = "default_include_folders")]
+    pub include_folders: bool,
+}
+
+fn default_include_folders() -> bool {
+    true
 }
 
 fn default_instant_limit() -> usize {

@@ -108,7 +108,7 @@ pub fn instant_search(
 
     // 2b. Folders holding indexed documents, at most a few rows (search::folders).
     //     Like apps and the calculator, hidden while an extension filter is present.
-    if folders::take_include_folders() && exts.is_empty() {
+    if req.include_folders && exts.is_empty() {
         items.extend(folders::folder_rows(db, query)?);
     }
 
@@ -629,6 +629,7 @@ mod tests {
         let res = instant_search(
             db,
             &InstantSearchRequest {
+                include_folders: true,
                 query: query.to_string(),
                 apps: vec![],
                 limit: 10,
@@ -829,6 +830,7 @@ mod tests {
         instant_search(
             db,
             &InstantSearchRequest {
+                include_folders: true,
                 query: query.to_string(),
                 apps,
                 limit: 10,

@@ -196,7 +196,8 @@ enum PreviewHighlighter {
     /// Case-insensitive, non-overlapping matches in document order, at most `limit`.
     static func ranges(of terms: [String], in text: String, limit: Int = 2000) -> [NSRange] {
         guard !terms.isEmpty, !text.isEmpty, limit > 0 else { return [] }
-        let ns = text.precomposedStringWithCanonicalMapping as NSString
+        // NSRange offsets must refer to the exact UTF-16 buffer displayed by NSTextView.
+        let ns = text as NSString
         var found: [NSRange] = []
         for term in terms {
             var search = NSRange(location: 0, length: ns.length)

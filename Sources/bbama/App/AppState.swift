@@ -75,8 +75,12 @@ final class AppState: ObservableObject {
     // Launcher UI State
     @Published var query: String = ""
     @Published var focusNonce: Int = 0
-    @Published var rows: [LauncherRow] = []
-    @Published var selectedIndex: Int = 0
+    @Published var rows: [LauncherRow] = [] {
+        didSet { reconcileTextPreview() }
+    }
+    @Published var selectedIndex: Int = 0 {
+        didSet { reconcileTextPreview() }
+    }
     /// Date / folder filter tokens recognized in the current query (`최근7일`, `폴더:위탁`), shown as chips.
     @Published var activeSearchFilters: [SearchFilterChipDTO] = []
     @Published var isAISearching: Bool = false
@@ -387,9 +391,6 @@ final class AppState: ObservableObject {
     func moveSelection(_ delta: Int) {
         guard !rows.isEmpty else { return }
         selectedIndex = (selectedIndex + delta + rows.count) % rows.count
-        if let preview = textPreview {
-            followSelectionInTextPreview(forced: preview.forced)
-        }
     }
 
     func activateSelected(revealInFinder: Bool = false) {
@@ -487,14 +488,16 @@ final class AppState: ObservableObject {
     }
 
     /// Arrow keys while the preview is open: show the newly selected document, or go back to the list.
-    private func followSelectionInTextPreview(forced: Bool) {
+    private func reconcileTextPreview() {
+        guard let preview = textPreview else { return }
         guard rows.indices.contains(selectedIndex) else {
             closeTextPreview()
             return
         }
         let row = rows[selectedIndex]
-        if case .text = previewRoute(for: row, forceText: forced) {
-            openTextPreview(for: row, forced: forced)
+        guard row.documentId != preview.docId || row.filePath != preview.path else { return }
+        if case .text = previewRoute(for: row, forceText: preview.forced) {
+            openTextPreview(for: row, forced: preview.forced)
         } else {
             closeTextPreview()
         }

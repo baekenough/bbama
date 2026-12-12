@@ -1,0 +1,15 @@
+import AppKit
+import Foundation
+
+@main
+struct LauncherTests {
+    @MainActor static func main() throws {
+        let text = "café".decomposedStringWithCanonicalMapping + " report"
+        let hits = PreviewHighlighter.ranges(of: ["report"], in: text)
+        precondition(hits.map { (text as NSString).substring(with: $0) } == ["report"])
+        precondition(TextPreviewPolicy.route(path: "/test.hwpx", ext: "hwpx", docId: 4, fileExists: true) == .text(docId: 4))
+        precondition(CurrencyQueryParser.parse("1억2천원 usd")?.amount == 120_000_000)
+        precondition(CurrencyQueryParser.parse("12.50 usd")?.amount == 12.5)
+        print("Launcher regressions passed")
+    }
+}

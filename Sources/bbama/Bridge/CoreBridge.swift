@@ -104,9 +104,11 @@ final class CoreBridge: @unchecked Sendable {
         }.value
     }
 
-    func getPendingCardBatch(limit: Int32 = 15) async throws -> [PendingCardDocDTO] {
+    /// `excludedDirs`: absolute folders whose documents must never be sent to AI (skipped by the core).
+    func getPendingCardBatch(limit: Int32 = 15, excludedDirs: [String] = []) async throws -> [PendingCardDocDTO] {
         try await Task.detached(priority: .utility) { [self] in
-            let ptr = bbama_get_pending_card_batch(self.handle, limit)
+            let dirsJSON = try self.encodeJSON(excludedDirs)
+            let ptr = dirsJSON.withCString { bbama_get_pending_card_batch(self.handle, limit, $0) }
             return try self.decodeCString(ptr, as: [PendingCardDocDTO].self)
         }.value
     }
@@ -157,9 +159,12 @@ final class CoreBridge: @unchecked Sendable {
         }.value
     }
 
-    func collectAICandidates(query: String, maxCandidates: Int32 = 60) async throws -> AiCandidatesResponseDTO {
+    func collectAICandidates(query: String, maxCandidates: Int32 = 60, excludedDirs: [String] = []) async throws -> AiCandidatesResponseDTO {
         try await Task.detached(priority: .userInitiated) { [self] in
-            let ptr = query.withCString { bbama_collect_ai_candidates(self.handle, $0, maxCandidates) }
+            let dirsJSON = try self.encodeJSON(excludedDirs)
+            let ptr = query.withCString { q in
+                dirsJSON.withCString { d in bbama_collect_ai_candidates(self.handle, q, maxCandidates, d) }
+            }
             return try self.decodeCString(ptr, as: AiCandidatesResponseDTO.self)
         }.value
     }

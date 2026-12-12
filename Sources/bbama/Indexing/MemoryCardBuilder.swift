@@ -15,6 +15,7 @@ actor MemoryCardBuilder {
 
     func buildAllPending(
         settings: BbamaSettings,
+        currentSettings: @MainActor @Sendable () -> BbamaSettings,
         onProgress: @escaping @Sendable (String) -> Void,
         onBatchSaved: @escaping @Sendable () -> Void
     ) async -> String {
@@ -30,16 +31,28 @@ actor MemoryCardBuilder {
         var totalSaved = 0
         var batchIndex = 0
 
-        while !cancelRequested {
+        while !cancelRequested && !Task.isCancelled {
             do {
-                let batch = try await core.getPendingCardBatch(limit: batchSize)
+                let privacy = await currentSettings()
+                let batch = try await core.getPendingCardBatch(
+                    limit: batchSize,
+                    excludedDirs: privacy.aiExcludedDirsExpanded
+                )
                 if batch.isEmpty {
                     break
                 }
                 batchIndex += 1
                 onProgress("AI 기억 카드 생성 중 (배치 #\(batchIndex), \(batch.count)개 · \(settings.provider.shortName))…")
 
-                let userPrompt = AIPromptLibrary.buildMemoryCardUserPrompt(batch: batch)
+                let userPrompt = AIPromptLibrary.buildMemoryCardUserPrompt(
+                    batch: batch,
+                    maskSensitive: privacy.maskSensitiveForAI
+                )
+                guard !cancelRequested, !Task.isCancelled else { break }
+                // A privacy change during selection invalidates this whole batch.
+                let latest = await currentSettings()
+                guard privacy.aiExcludedDirsExpanded == latest.aiExcludedDirsExpanded,
+                      privacy.maskSensitiveForAI == latest.maskSensitiveForAI else { continue }
                 let response: AIMemoryCardBatchResponse = try await provider.completeJSON(
                     systemPrompt: AIPromptLibrary.memoryCardSystemPrompt,
                     userPrompt: userPrompt,
@@ -48,11 +61,14 @@ actor MemoryCardBuilder {
                     timeout: 90
                 )
 
-                if !response.cards.isEmpty {
+                let allowed = Set(batch.map(\.doc_id))
+                let cards = response.cards.filter { allowed.contains($0.doc_id) }
+                if !cards.isEmpty {
                     let saved = try await core.saveMemoryCards(SaveMemoryCardsRequestDTO(
                         provider: settings.provider.rawValue,
-                        cards: response.cards
+                        cards: cards
                     ))
+                    guard saved > 0 else { break }
                     totalSaved += saved
                     onBatchSaved()
                 } else {

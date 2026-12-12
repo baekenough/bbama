@@ -281,6 +281,10 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var currencyConversionEnabled: Bool = false
     var autoBuildCards: Bool = false
     var cardBatchSize: Int = 15
+    /// Replace 주민·사업자·법인·계좌·카드·전화번호 and e-mail addresses with tokens before text is sent to AI.
+    var maskSensitiveForAI: Bool = true
+    /// Folders whose documents are never sent to AI (no memory cards, left out of AI search catalogs).
+    var aiExcludedDirs: [String] = []
 
     init() {}
 
@@ -299,6 +303,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         claudeCardModel = field(.claudeCardModel, claudeCardModel)
         codexSearchModel = field(.codexSearchModel, codexSearchModel)
         codexCardModel = field(.codexCardModel, codexCardModel)
+        maskSensitiveForAI = field(.maskSensitiveForAI, maskSensitiveForAI)
+        aiExcludedDirs = field(.aiExcludedDirs, aiExcludedDirs)
         claudeBaseURL = field(.claudeBaseURL, claudeBaseURL)
         codexBaseURL = field(.codexBaseURL, codexBaseURL)
         webSearchKeywords = field(.webSearchKeywords, webSearchKeywords)

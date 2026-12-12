@@ -25,7 +25,8 @@ char* bbama_mark_parse_failed(BbamaCore* core, const char* fail_json);
 char* bbama_delete_document(BbamaCore* core, const char* file_path);
 
 // Memory Cards & Graph
-char* bbama_get_pending_card_batch(BbamaCore* core, int32_t limit);
+// excluded_dirs_json: JSON array of folders never sent to AI (NULL = none)
+char* bbama_get_pending_card_batch(BbamaCore* core, int32_t limit, const char* excluded_dirs_json);
 char* bbama_save_memory_cards(BbamaCore* core, const char* cards_json);
 
 // Search, Cache & Stats
@@ -33,7 +34,7 @@ char* bbama_instant_search(BbamaCore* core, const char* req_json);
 char* bbama_lookup_ai_cache(BbamaCore* core, const char* query, const char* provider, const char* model);
 char* bbama_store_ai_cache(BbamaCore* core, const char* entry_json);
 char* bbama_clear_ai_cache(BbamaCore* core);
-char* bbama_collect_ai_candidates(BbamaCore* core, const char* query, int32_t max_candidates);
+char* bbama_collect_ai_candidates(BbamaCore* core, const char* query, int32_t max_candidates, const char* excluded_dirs_json);
 char* bbama_get_documents_by_ids(BbamaCore* core, const char* ids_json);
 char* bbama_record_open(BbamaCore* core, int64_t doc_id);
 // Stored extracted text of one document (max_chars <= 0 means the core's default cap)

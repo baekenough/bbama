@@ -9,6 +9,7 @@ final class SettingsViewUIState: ObservableObject {
     @Published var isTestingConnection: Bool = false
     @Published var newExcludedDir: String = ""
     @Published var showInstallConfirm: Bool = false
+    @Published var newAIExcludedDir: String = ""
 }
 
 struct SettingsView: View {
@@ -255,8 +256,75 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            privacySection
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: - AI privacy
+    private var privacySection: some View {
+        Section("개인정보 보호") {
+            Toggle("AI로 보내기 전에 민감정보 가리기", isOn: $settingsStore.settings.maskSensitiveForAI)
+            Text("주민등록번호, 사업자·법인등록번호, 계좌번호, 카드번호, 전화번호, 이메일을 [주민번호] 같은 표시로 바꿔서 보냅니다. 이 Mac 안에서만 처리되고, 색인과 즉시 검색에는 원래 내용이 그대로 남습니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Text("AI로 보내지 않을 폴더")
+            HStack {
+                TextField("폴더 경로 (예: ~/Documents/계약서)", text: $ui.newAIExcludedDir)
+                Button("추가") {
+                    addAIExcludedDir(ui.newAIExcludedDir)
+                    ui.newAIExcludedDir = ""
+                }
+                .disabled(ui.newAIExcludedDir.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("폴더 선택…") {
+                    chooseAIExcludedDir()
+                }
+            }
+
+            if settingsStore.settings.aiExcludedDirs.isEmpty {
+                Text("지정한 폴더가 없습니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(settingsStore.settings.aiExcludedDirs, id: \.self) { dir in
+                    HStack {
+                        Text(dir).font(.caption).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button(role: .destructive) {
+                            settingsStore.settings.aiExcludedDirs.removeAll { $0 == dir }
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+            Text("이 폴더(하위 폴더 포함)의 문서는 기억 카드를 만들지 않고 AI 검색 후보에서도 빠집니다. 즉시 검색에는 그대로 나옵니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func addAIExcludedDir(_ raw: String) {
+        var path = (raw.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+        guard path.hasPrefix("/"), !settingsStore.settings.aiExcludedDirs.contains(path) else { return }
+        settingsStore.settings.aiExcludedDirs.append(path)
+    }
+
+    private func chooseAIExcludedDir() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "AI 제외"
+        panel.message = "AI로 보내지 않을 폴더를 선택하세요."
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            addAIExcludedDir(url.path)
+        }
     }
 
     /// Optional local AI gateway address with inline validation and a data-flow explanation.

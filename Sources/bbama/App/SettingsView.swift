@@ -73,6 +73,10 @@ struct SettingsView: View {
                     .padding(.top, 4)
                 }
             }
+            // Opt-in currency conversion (uses the network only while it is on).
+            CurrencySettingsSection(settingsStore: settingsStore)
+
+            DuplicateCollapseSettingsSection(settings: $settingsStore.settings)
 
             Section("시작 옵션") {
                 Toggle("로그인 시 bbama 자동 실행", isOn: $ui.launchAtLogin)
@@ -250,6 +254,13 @@ struct SettingsView: View {
 
                 TextField("bun 경로", text: $settingsStore.settings.bunPath, prompt: Text("비워 두면 앱에 포함된 Bun 사용"))
                 TextField("kordoc-worker.mjs 경로", text: $settingsStore.settings.kordocWorkerPath)
+            }
+
+            Section("런처 검색 결과") {
+                Toggle("폴더도 검색 결과에 보여주기", isOn: $settingsStore.settings.searchFolders)
+                Text("색인된 문서가 들어 있는 폴더를 이름으로 찾습니다 (예: 「위탁」 → 02.위탁). 최대 3개까지 보이고, ↩ 폴더 열기 · ⌘↩ 상위 폴더에서 보기.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

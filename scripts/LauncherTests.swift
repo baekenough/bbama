@@ -66,6 +66,19 @@ struct LauncherTests {
         precondition(!stored.contains("private fixture") && restart.entryCount == 0)
         monitor.poll()
         precondition(monitor.entryCount == 0)
+        precondition(LauncherDragOut.operationMask(for: .outsideApplication) == .copy)
+        precondition(LauncherDragOut.operationMask(for: .withinApplication).isEmpty)
+        precondition(!LauncherDragOut.shouldHideAfterDrag(operation: []))
+        precondition(!LauncherDragOut.exceedsThreshold(from: .zero, to: NSPoint(x: 3, y: 0)))
+        precondition(LauncherDragOut.exceedsThreshold(from: .zero, to: NSPoint(x: 4, y: 0)))
+        let dragBoard = NSPasteboard.withUniqueName()
+        dragBoard.clearContents()
+        defer { dragBoard.releaseGlobally() }
+        let sample = LauncherDragOut.draggableURL(forPath: file.path)!.absoluteURL
+        let item = NSDraggingItem(pasteboardWriter: sample as NSURL)
+        precondition(dragBoard.writeObjects([item.item as! NSPasteboardWriting]))
+        let urls = dragBoard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        precondition(urls == [sample])
         print("Launcher regressions passed")
     }
 }

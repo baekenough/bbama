@@ -87,6 +87,8 @@ struct AppEntryInputDTO: Codable, Sendable {
 
 struct InstantSearchRequestDTO: Codable, Sendable {
     let query: String
+    /// Local offset so the core resolves `오늘` / `이번달` filters on the user's calendar.
+    var utc_offset_secs: Int? = TimeZone.current.secondsFromGMT()
     let apps: [AppEntryInputDTO]
     /// Collapse byte-identical copies into one row (other locations come back in `duplicates`).
     var collapse_duplicates: Bool = DuplicateCollapsePreference.isEnabled
@@ -178,6 +180,8 @@ enum InstantItemDTO: Decodable, Sendable, Identifiable {
 
 struct InstantSearchResponseDTO: Decodable, Sendable {
     let items: [InstantItemDTO]
+    /// Active filter chips (absent when the query has no filter tokens).
+    let filters: [SearchFilterChipDTO]?
     let suggest_ai: Bool
     /// Shown doc id (as a JSON string key) -> other locations of the same file. Absent when none.
     let duplicates: [String: [DuplicateCopyDTO]]?

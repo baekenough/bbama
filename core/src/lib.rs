@@ -469,6 +469,7 @@ mod tests {
             &InstantSearchRequest {
                 include_folders: true,
                 query: "보안감사".to_string(),
+                utc_offset_secs: None,
                 apps: vec![AppEntryInput {
                     name: "KakaoTalk".into(),
                     localized_name: Some("카카오톡".into()),

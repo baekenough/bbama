@@ -197,6 +197,8 @@ struct LauncherView: View {
                         .padding(.bottom, 4)
                     }
 
+                    SearchFilterChipsBar(chips: state.activeSearchFilters)
+
                     if state.rows.isEmpty && !state.isAISearching {
                         emptyPlaceholder
                     } else {

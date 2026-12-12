@@ -147,6 +147,9 @@ pub struct AppEntryInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstantSearchRequest {
     pub query: String,
+    /// Local UTC offset in seconds for calendar date filters (`오늘`, `이번달`). Absent = UTC.
+    #[serde(default)]
+    pub utc_offset_secs: Option<i64>,
     #[serde(default)]
     pub apps: Vec<AppEntryInput>,
     #[serde(default = "default_instant_limit")]
@@ -206,6 +209,9 @@ pub enum InstantItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstantSearchResponse {
     pub items: Vec<InstantItem>,
+    /// Active launcher filters (type / date / folder), omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<crate::search::filters::FilterChip>,
     pub suggest_ai: bool,
     pub elapsed_ms: f64,
 }

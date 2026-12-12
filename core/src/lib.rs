@@ -98,6 +98,23 @@ where
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn bbama_parse_amount(amount: *const c_char) -> i64 {
+    cstr_to_str(amount)
+        .ok()
+        .and_then(search::money::parse_amount)
+        .and_then(|n| i64::try_from(n).ok())
+        .unwrap_or(-1)
+}
+
+#[test]
+fn currency_and_calculator_share_korean_units() {
+    assert_eq!(bbama_parse_amount(c"1억2천".as_ptr()), 120_000_000);
+    assert_eq!(bbama_parse_amount(c"1억2천만".as_ptr()), 120_000_000);
+    assert_eq!(bbama_parse_amount(c"12만5천".as_ptr()), 125_000);
+    assert_eq!(bbama_parse_amount(c"1만2억".as_ptr()), -1);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn bbama_open(db_path: *const c_char) -> *mut BbamaCore {
     let res = std::panic::catch_unwind(|| {
         let path_str = cstr_to_str(db_path).ok()?;
@@ -263,7 +280,8 @@ pub extern "C" fn bbama_instant_search(
     with_read_db(core, |db| {
         let s = cstr_to_str(req_json)?;
         let req: InstantSearchRequest = serde_json::from_str(s).map_err(|e| e.to_string())?;
-        search::instant::instant_search(db, &req).map_err(|e| e.to_string())
+        let collapse = search::dedupe::collapse_requested(s);
+        search::dedupe::instant_search_collapsed(db, &req, collapse).map_err(|e| e.to_string())
     })
 }
 
@@ -468,7 +486,9 @@ mod tests {
         let instant = search::instant::instant_search(
             &db,
             &InstantSearchRequest {
+                include_folders: true,
                 query: "보안감사".to_string(),
+                utc_offset_secs: None,
                 apps: vec![AppEntryInput {
                     name: "KakaoTalk".into(),
                     localized_name: Some("카카오톡".into()),

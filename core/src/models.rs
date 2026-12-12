@@ -147,10 +147,19 @@ pub struct AppEntryInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstantSearchRequest {
     pub query: String,
+    /// Local UTC offset in seconds for calendar date filters (`오늘`, `이번달`). Absent = UTC.
+    #[serde(default)]
+    pub utc_offset_secs: Option<i64>,
     #[serde(default)]
     pub apps: Vec<AppEntryInput>,
     #[serde(default = "default_instant_limit")]
     pub limit: usize,
+    #[serde(default = "default_include_folders")]
+    pub include_folders: bool,
+}
+
+fn default_include_folders() -> bool {
+    true
 }
 
 fn default_instant_limit() -> usize {
@@ -172,6 +181,18 @@ pub enum InstantItem {
         bundle_id: String,
         score: f64,
     },
+    /// A folder that holds indexed documents (directly or in subfolders).
+    Folder {
+        /// Absolute path on disk (as stored by the scanner, so it opens as-is).
+        path: String,
+        /// Folder name, Hangul NFC-normalized.
+        name: String,
+        /// Parent folder relative to the home folder (`~` for the home folder itself).
+        parent_path: String,
+        /// Number of indexed documents inside, including subfolders.
+        doc_count: i64,
+        score: f64,
+    },
     Document {
         doc_id: i64,
         path: String,
@@ -188,6 +209,9 @@ pub enum InstantItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstantSearchResponse {
     pub items: Vec<InstantItem>,
+    /// Active launcher filters (type / date / folder), omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<crate::search::filters::FilterChip>,
     pub suggest_ai: bool,
     pub elapsed_ms: f64,
 }

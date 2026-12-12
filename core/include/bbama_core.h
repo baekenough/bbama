@@ -14,6 +14,9 @@ BbamaCore* bbama_open(const char* db_path);
 void       bbama_close(BbamaCore* core);
 void       bbama_free_string(char* ptr);
 
+// Positive whole amount with Korean units, or -1 if the input is invalid.
+int64_t bbama_parse_amount(const char* amount);
+
 // Scanning & Indexing
 char* bbama_scan_diff(BbamaCore* core, const char* root_path, const char* config_json);
 char* bbama_index_native_file(BbamaCore* core, const char* file_path, const char* home_path);

@@ -86,6 +86,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv"
     ]
     var maxFileSizeMB: Int = 50
+    /// Launcher currency conversion with Hana Bank rates ("100 eur"). Off by default because it uses the network.
+    var currencyConversionEnabled: Bool = false
     var autoBuildCards: Bool = false
     var cardBatchSize: Int = 15
 
@@ -112,6 +114,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         extraExcludedDirs = field(.extraExcludedDirs, extraExcludedDirs)
         allowedExtensions = field(.allowedExtensions, allowedExtensions)
         maxFileSizeMB = field(.maxFileSizeMB, maxFileSizeMB)
+        currencyConversionEnabled = field(.currencyConversionEnabled, currencyConversionEnabled)
         autoBuildCards = field(.autoBuildCards, autoBuildCards)
         searchFolders = field(.searchFolders, searchFolders)
         cardBatchSize = field(.cardBatchSize, cardBatchSize)

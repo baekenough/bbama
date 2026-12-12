@@ -98,6 +98,23 @@ where
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn bbama_parse_amount(amount: *const c_char) -> i64 {
+    cstr_to_str(amount)
+        .ok()
+        .and_then(search::money::parse_amount)
+        .and_then(|n| i64::try_from(n).ok())
+        .unwrap_or(-1)
+}
+
+#[test]
+fn currency_and_calculator_share_korean_units() {
+    assert_eq!(bbama_parse_amount(c"1억2천".as_ptr()), 120_000_000);
+    assert_eq!(bbama_parse_amount(c"1억2천만".as_ptr()), 120_000_000);
+    assert_eq!(bbama_parse_amount(c"12만5천".as_ptr()), 125_000);
+    assert_eq!(bbama_parse_amount(c"1만2억".as_ptr()), -1);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn bbama_open(db_path: *const c_char) -> *mut BbamaCore {
     let res = std::panic::catch_unwind(|| {
         let path_str = cstr_to_str(db_path).ok()?;
@@ -237,10 +254,27 @@ pub extern "C" fn bbama_delete_document(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn bbama_get_pending_card_batch(core: *mut BbamaCore, limit: i32) -> *mut c_char {
+pub extern "C" fn bbama_get_pending_card_batch(
+    core: *mut BbamaCore,
+    limit: i32,
+    excluded_dirs_json: *const c_char,
+) -> *mut c_char {
     with_read_db(core, |db| {
-        db.get_pending_card_batch(limit).map_err(|e| e.to_string())
+        let excluded = parse_excluded_dirs(excluded_dirs_json)?;
+        db.get_pending_card_batch(limit, &excluded).map_err(|e| e.to_string())
     })
+}
+
+/// `excluded_dirs_json` is a JSON array of absolute folder paths; NULL or empty means none.
+fn parse_excluded_dirs(json: *const c_char) -> Result<Vec<String>, String> {
+    if json.is_null() {
+        return Ok(Vec::new());
+    }
+    let s = cstr_to_str(json)?;
+    if s.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str::<Vec<String>>(s).map_err(|e| e.to_string())
 }
 
 #[unsafe(no_mangle)]
@@ -263,7 +297,8 @@ pub extern "C" fn bbama_instant_search(
     with_read_db(core, |db| {
         let s = cstr_to_str(req_json)?;
         let req: InstantSearchRequest = serde_json::from_str(s).map_err(|e| e.to_string())?;
-        search::instant::instant_search(db, &req).map_err(|e| e.to_string())
+        let collapse = search::dedupe::collapse_requested(s);
+        search::dedupe::instant_search_collapsed(db, &req, collapse).map_err(|e| e.to_string())
     })
 }
 
@@ -308,10 +343,12 @@ pub extern "C" fn bbama_collect_ai_candidates(
     core: *mut BbamaCore,
     query: *const c_char,
     max_candidates: i32,
+    excluded_dirs_json: *const c_char,
 ) -> *mut c_char {
     with_read_db(core, |db| {
         let q = cstr_to_str(query)?;
-        search::catalog::collect_ai_candidates(db, q, max_candidates.max(10) as usize)
+        let excluded = parse_excluded_dirs(excluded_dirs_json)?;
+        search::catalog::collect_ai_candidates(db, q, max_candidates.max(10) as usize, &excluded)
             .map_err(|e| e.to_string())
     })
 }
@@ -325,6 +362,25 @@ pub extern "C" fn bbama_get_documents_by_ids(
         let s = cstr_to_str(ids_json)?;
         let ids: Vec<i64> = serde_json::from_str(s).map_err(|e| e.to_string())?;
         db.get_documents_by_ids(&ids).map_err(|e| e.to_string())
+    })
+}
+
+/// Hard ceiling for the text preview so a huge spreadsheet cannot produce a multi-MB JSON payload.
+pub const DOCUMENT_TEXT_MAX_CHARS: usize = 300_000;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_get_document_text(
+    core: *mut BbamaCore,
+    doc_id: i64,
+    max_chars: i32,
+) -> *mut c_char {
+    with_read_db(core, |db| {
+        let cap = if max_chars <= 0 {
+            DOCUMENT_TEXT_MAX_CHARS
+        } else {
+            (max_chars as usize).min(DOCUMENT_TEXT_MAX_CHARS)
+        };
+        db.get_document_text(doc_id, cap).map_err(|e| e.to_string())
     })
 }
 
@@ -375,6 +431,114 @@ mod tests {
         let nfd = "SHAI_CB_D0211_\u{1106}\u{1169}\u{1103}\u{1166}\u{11AF}\u{110C}\u{1165}\u{11BC}\u{110B}\u{1174}\u{1109}\u{1165}.hwp";
         let nfc = search::hangul::normalize_hangul_nfc(nfd);
         assert_eq!(nfc, "SHAI_CB_D0211_모델정의서.hwp");
+    }
+
+    /// Builds a DB with 3 docs in an AI-excluded folder (newest) and 2 normal docs (older),
+    /// so a naive "take the newest N pending" batch would consist only of excluded docs.
+    fn db_with_excluded_folder() -> (Database, std::path::PathBuf, Vec<String>) {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "bbama_privacy_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let secret = tmp_dir.join("Documents/계약서");
+        let similar = tmp_dir.join("Documents/계약서2");
+        let normal = tmp_dir.join("Documents/일반");
+        for d in [&secret, &similar, &normal] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let mut db = Database::open_in_memory().unwrap();
+        let mut add = |path: std::path::PathBuf, body: &str| {
+            fs::write(&path, body).unwrap();
+            let parsed = parser::markdown::parse_native_file(&path, &tmp_dir).unwrap();
+            db.upsert_parsed_document(&parsed).unwrap();
+        };
+        add(normal.join("회의록.md"), "# 회의록\n방화벽 점검 회의");
+        add(similar.join("비슷한이름.md"), "# 비슷한 폴더\n이름만 비슷한 폴더의 문서");
+        for i in 0..3 {
+            add(secret.join(format!("비밀{}.md", i)), &format!("# 비밀 {}\n주민번호 900101-1234567 계약", i));
+        }
+        // Make the excluded docs the newest so they sort first.
+        db.conn
+            .execute(
+                "UPDATE documents SET mtime = mtime + 1000 WHERE path LIKE '%/계약서/%'",
+                [],
+            )
+            .unwrap();
+        let excluded = vec![format!("{}/", secret.display())];
+        (db, tmp_dir, excluded)
+    }
+
+    #[test]
+    fn test_pending_cards_skip_excluded_dirs_without_looping() {
+        let (mut db, tmp_dir, excluded) = db_with_excluded_folder();
+
+        // Same loop shape as MemoryCardBuilder.buildAllPending: fetch, "generate", save, repeat until empty.
+        let mut iterations = 0;
+        let mut carded: Vec<String> = Vec::new();
+        loop {
+            iterations += 1;
+            assert!(iterations < 10, "card loop did not terminate");
+            let batch = db.get_pending_card_batch(1, &excluded).unwrap();
+            if batch.is_empty() {
+                break;
+            }
+            for doc in &batch {
+                assert!(!doc.folder_path.ends_with("계약서"), "excluded doc leaked: {}", doc.filename);
+                carded.push(doc.filename.clone());
+            }
+            let cards = batch
+                .iter()
+                .map(|d| MemoryCardInput {
+                    doc_id: d.doc_id,
+                    one_line_summary: "요약".into(),
+                    colloquial_tags: vec![],
+                    doc_type: "".into(),
+                    period_hint: "".into(),
+                    entities: vec![],
+                })
+                .collect();
+            db.save_memory_cards(&SaveMemoryCardsRequest { provider: "claude".into(), cards })
+                .unwrap();
+        }
+        carded.sort();
+        assert_eq!(carded, vec!["비슷한이름.md".to_string(), "회의록.md".to_string()]);
+        // 2 normal docs, one per batch, then one empty fetch ends the loop.
+        assert_eq!(iterations, 3);
+
+        // Without exclusions the 3 excluded docs are still pending (nothing was lost or marked).
+        assert_eq!(db.get_pending_card_batch(10, &[]).unwrap().len(), 3);
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_ai_candidates_leave_out_excluded_dirs() {
+        let (db, tmp_dir, excluded) = db_with_excluded_folder();
+        let all = search::catalog::collect_ai_candidates(&db, "계약 비밀", 50, &[]).unwrap();
+        assert_eq!(all.total_docs, 5);
+        assert!(all.stable_catalog_text.contains("비밀0.md"));
+
+        let filtered = search::catalog::collect_ai_candidates(&db, "계약 비밀", 50, &excluded).unwrap();
+        assert_eq!(filtered.total_docs, 2);
+        assert_eq!(filtered.candidate_count, 2);
+        assert!(!filtered.stable_catalog_text.contains("비밀"), "{}", filtered.stable_catalog_text);
+        assert!(!filtered.stable_catalog_text.contains("900101"));
+        assert!(filtered.stable_catalog_text.contains("비슷한이름.md"));
+        assert!(filtered.stable_catalog_text.contains("회의록.md"));
+        let excluded_ids: Vec<i64> = db
+            .conn
+            .prepare("SELECT id FROM documents WHERE path LIKE '%/계약서/%'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        for id in excluded_ids {
+            assert!(!filtered.fts_hint_doc_ids.contains(&id));
+            assert!(!filtered.graph_hint_doc_ids.contains(&id));
+        }
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
@@ -449,7 +613,9 @@ mod tests {
         let instant = search::instant::instant_search(
             &db,
             &InstantSearchRequest {
+                include_folders: true,
                 query: "보안감사".to_string(),
+                utc_offset_secs: None,
                 apps: vec![AppEntryInput {
                     name: "KakaoTalk".into(),
                     localized_name: Some("카카오톡".into()),
@@ -467,8 +633,8 @@ mod tests {
         )));
 
         // 5. AI candidate catalog is deterministic (Prompt Cache friendly!)
-        let cand1 = search::catalog::collect_ai_candidates(&db, "김대리 보안 감사 뭐더라", 50).unwrap();
-        let cand2 = search::catalog::collect_ai_candidates(&db, "방화벽 점검 파일", 50).unwrap();
+        let cand1 = search::catalog::collect_ai_candidates(&db, "김대리 보안 감사 뭐더라", 50, &[]).unwrap();
+        let cand2 = search::catalog::collect_ai_candidates(&db, "방화벽 점검 파일", 50, &[]).unwrap();
         assert_eq!(cand1.stable_catalog_text, cand2.stable_catalog_text);
         assert!(cand1.graph_hint_doc_ids.contains(&up.doc_id));
 
@@ -504,6 +670,136 @@ mod tests {
         assert_eq!(stats.hash_card_reuses, 1);
         assert_eq!(stats.ai_cache_total_hits, 1);
 
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    fn text_fixture_doc(dir: &std::path::Path, name: &str, sections: Vec<(&str, &str)>) -> ParsedDocInput {
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        fs::write(&path, "fixture").unwrap();
+        ParsedDocInput {
+            path: path.to_string_lossy().to_string(),
+            home_path: dir.parent().unwrap().to_string_lossy().to_string(),
+            title: Some("제목".into()),
+            toc: vec!["1. 개요".into(), "2. 견적".into()],
+            has_tables: false,
+            preview: "미리보기".into(),
+            sections: sections
+                .into_iter()
+                .map(|(h, c)| models::SectionInput {
+                    heading_path: h.into(),
+                    content: c.into(),
+                    has_table: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn test_get_document_text_full_missing_and_truncated() {
+        let tmp_dir = std::env::temp_dir().join(format!("bbama_text_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let mut db = Database::open_in_memory().unwrap();
+
+        let doc = text_fixture_doc(
+            &tmp_dir.join("문서"),
+            "2026_견적서.hwp",
+            vec![("1. 개요", "원오디너리맨션 견적 개요"), ("2. 견적", "의자 4개 1,200,000원")],
+        );
+        let up = db.upsert_parsed_document(&doc).unwrap();
+
+        // Full text, sections in order, TOC and metadata.
+        let t = db.get_document_text(up.doc_id, 10_000).unwrap();
+        assert!(t.found);
+        assert_eq!(t.filename, "2026_견적서.hwp");
+        assert_eq!(t.folder_path, "문서");
+        assert_eq!(t.ext, "hwp");
+        assert_eq!(t.parse_status, "ok");
+        assert_eq!(t.toc_text, "1. 개요 > 2. 견적");
+        assert_eq!(t.mtime_date.len(), 10);
+        assert_eq!(t.sections.len(), 2);
+        assert_eq!(t.sections[1].content, "의자 4개 1,200,000원");
+        assert!(!t.truncated);
+        assert_eq!(t.returned_chars, t.total_chars);
+
+        // Missing id -> found = false, no error.
+        let missing = db.get_document_text(999_999, 10_000).unwrap();
+        assert!(!missing.found);
+        assert!(missing.sections.is_empty());
+
+        // Truncation counts characters (not bytes) and stops mid-section.
+        let cut = db.get_document_text(up.doc_id, 10).unwrap();
+        assert!(cut.truncated);
+        assert_eq!(cut.returned_chars, 10);
+        let joined: String = cut.sections.iter().map(|s| format!("{}{}", s.heading, s.content)).collect();
+        assert_eq!(joined.chars().count(), 10);
+        assert_eq!(cut.total_chars, t.total_chars);
+
+        // Exactly at the boundary of the first section: second section is dropped, not split.
+        let first_len = "1. 개요".chars().count() + "원오디너리맨션 견적 개요".chars().count();
+        let edge = db.get_document_text(up.doc_id, first_len).unwrap();
+        assert!(edge.truncated);
+        assert_eq!(edge.sections.len(), 1);
+        assert_eq!(edge.returned_chars, first_len);
+
+        // A later parse failure hides the stale text and reports the error.
+        db.mark_parse_failed(&ParseFailureInput {
+            path: doc.path.clone(),
+            home_path: doc.home_path.clone(),
+            error: "kordoc: 암호화된 문서".into(),
+        })
+        .unwrap();
+        let failed = db.get_document_text(up.doc_id, 10_000).unwrap();
+        assert!(failed.found);
+        assert_eq!(failed.parse_status, "failed");
+        assert_eq!(failed.parse_error.as_deref(), Some("kordoc: 암호화된 문서"));
+        assert!(failed.sections.is_empty());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_get_document_text_ffi_json_and_cap() {
+        let tmp_dir = std::env::temp_dir().join(format!("bbama_text_ffi_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("index.db");
+        let core = bbama_open(CString::new(db_path.to_string_lossy().as_ref()).unwrap().as_ptr());
+        assert!(!core.is_null());
+
+        let big = "가".repeat(DOCUMENT_TEXT_MAX_CHARS + 50);
+        let doc = text_fixture_doc(&tmp_dir.join("home"), "big.hwpx", vec![("", big.as_str())]);
+        let json = CString::new(serde_json::to_string(&doc).unwrap()).unwrap();
+        let up_ptr = bbama_upsert_parsed_doc(core, json.as_ptr());
+        let up: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(up_ptr) }.to_str().unwrap()).unwrap();
+        bbama_free_string(up_ptr);
+        let doc_id = up["data"]["doc_id"].as_i64().unwrap();
+
+        // max_chars above the hard ceiling is clamped.
+        let ptr = bbama_get_document_text(core, doc_id, i32::MAX);
+        let v: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
+        bbama_free_string(ptr);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["data"]["truncated"], true);
+        assert_eq!(v["data"]["returned_chars"].as_u64().unwrap() as usize, DOCUMENT_TEXT_MAX_CHARS);
+        assert_eq!(v["data"]["total_chars"].as_u64().unwrap() as usize, DOCUMENT_TEXT_MAX_CHARS + 50);
+
+        // Missing id still returns ok with found = false; null core is an error.
+        let ptr = bbama_get_document_text(core, 424242, 100);
+        let v: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
+        bbama_free_string(ptr);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["data"]["found"], false);
+        let ptr = bbama_get_document_text(std::ptr::null_mut(), 1, 100);
+        let v: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
+        bbama_free_string(ptr);
+        assert_eq!(v["ok"], false);
+
+        bbama_close(core);
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

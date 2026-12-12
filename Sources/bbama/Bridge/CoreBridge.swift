@@ -104,9 +104,11 @@ final class CoreBridge: @unchecked Sendable {
         }.value
     }
 
-    func getPendingCardBatch(limit: Int32 = 15) async throws -> [PendingCardDocDTO] {
+    /// `excludedDirs`: absolute folders whose documents must never be sent to AI (skipped by the core).
+    func getPendingCardBatch(limit: Int32 = 15, excludedDirs: [String] = []) async throws -> [PendingCardDocDTO] {
         try await Task.detached(priority: .utility) { [self] in
-            let ptr = bbama_get_pending_card_batch(self.handle, limit)
+            let dirsJSON = try self.encodeJSON(excludedDirs)
+            let ptr = dirsJSON.withCString { bbama_get_pending_card_batch(self.handle, limit, $0) }
             return try self.decodeCString(ptr, as: [PendingCardDocDTO].self)
         }.value
     }
@@ -120,11 +122,13 @@ final class CoreBridge: @unchecked Sendable {
     }
 
     func instantSearch(_ req: InstantSearchRequestDTO) async throws -> InstantSearchResponseDTO {
-        try await Task.detached(priority: .high) { [self] in
+        let res = try await Task.detached(priority: .high) { [self] in
             let json = try self.encodeJSON(req)
             let ptr = json.withCString { bbama_instant_search(self.handle, $0) }
-            return try self.decodeCString(ptr, as: InstantSearchResponseDTO.self)
+            return try self.decodeCString(ptr, as: TolerantInstantSearchResponse.self).response
         }.value
+        await DuplicateCopiesStore.shared.absorb(res)
+        return res
     }
 
     func lookupAICache(query: String, provider: String, model: String) async throws -> AiCacheLookupResponseDTO {
@@ -155,9 +159,12 @@ final class CoreBridge: @unchecked Sendable {
         }.value
     }
 
-    func collectAICandidates(query: String, maxCandidates: Int32 = 60) async throws -> AiCandidatesResponseDTO {
+    func collectAICandidates(query: String, maxCandidates: Int32 = 60, excludedDirs: [String] = []) async throws -> AiCandidatesResponseDTO {
         try await Task.detached(priority: .userInitiated) { [self] in
-            let ptr = query.withCString { bbama_collect_ai_candidates(self.handle, $0, maxCandidates) }
+            let dirsJSON = try self.encodeJSON(excludedDirs)
+            let ptr = query.withCString { q in
+                dirsJSON.withCString { d in bbama_collect_ai_candidates(self.handle, q, maxCandidates, d) }
+            }
             return try self.decodeCString(ptr, as: AiCandidatesResponseDTO.self)
         }.value
     }
@@ -167,6 +174,15 @@ final class CoreBridge: @unchecked Sendable {
             let json = try self.encodeJSON(ids)
             let ptr = json.withCString { bbama_get_documents_by_ids(self.handle, $0) }
             return try self.decodeCString(ptr, as: [DocumentSummaryDTO].self)
+        }.value
+    }
+
+    /// Stored text of one indexed document for the in-launcher preview.
+    /// `maxChars <= 0` uses the core's default cap.
+    func getDocumentText(docId: Int64, maxChars: Int32 = 0) async throws -> DocumentTextDTO {
+        try await Task.detached(priority: .userInitiated) { [self] in
+            let ptr = bbama_get_document_text(self.handle, docId, maxChars)
+            return try self.decodeCString(ptr, as: DocumentTextDTO.self)
         }.value
     }
 

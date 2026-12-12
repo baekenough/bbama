@@ -36,6 +36,7 @@ struct SearchOrchestrator: Sendable {
     func naturalSearch(
         query: String,
         settings: BbamaSettings,
+        currentSettings: @MainActor @Sendable () -> BbamaSettings,
         bypassCache: Bool = false
     ) async throws -> NaturalSearchOutcome {
         let started = ContinuousClock.now
@@ -44,11 +45,12 @@ struct SearchOrchestrator: Sendable {
             return NaturalSearchOutcome(documents: [], fromCache: false, elapsedMs: 0, candidateCount: 0, isFullCatalog: true)
         }
 
-        let providerName = settings.aiCacheProviderKey
+        let canCache = settings.aiExcludedDirsExpanded.isEmpty
+        let providerName = settings.aiCacheProviderKey + (settings.maskSensitiveForAI ? "#masked" : "#plain")
         let modelName = settings.activeSearchModel
 
         // 1. Check local SQLite AI search cache first (0 tokens, <1ms!)
-        if !bypassCache {
+        if canCache && !bypassCache {
             let cached = try await core.lookupAICache(query: trimmed, provider: providerName, model: modelName)
             if cached.hit {
                 let docs = try await hydrateMatches(cached.matches, fromCache: true)
@@ -64,14 +66,24 @@ struct SearchOrchestrator: Sendable {
         }
 
         // 2. Collect Prompt-Cache-friendly (`doc_id ASC`) candidate catalog from Rust core
-        let candidates = try await core.collectAICandidates(query: trimmed, maxCandidates: 30)
+        let candidates = try await core.collectAICandidates(
+            query: trimmed,
+            maxCandidates: 30,
+            excludedDirs: settings.aiExcludedDirsExpanded
+        )
         guard candidates.candidate_count > 0 else {
             return NaturalSearchOutcome(documents: [], fromCache: false, elapsedMs: elapsedMs(since: started), candidateCount: 0, isFullCatalog: true)
         }
 
         // 3. Call user's selected CLI (Claude Code or Codex)
         let provider = AIProviderFactory.make(from: settings)
-        let userPrompt = AIPromptLibrary.buildNaturalSearchUserPrompt(candidates: candidates, query: trimmed)
+        let userPrompt = AIPromptLibrary.buildNaturalSearchUserPrompt(
+            candidates: candidates,
+            query: trimmed,
+            maskSensitive: settings.maskSensitiveForAI
+        )
+        try Task.checkCancellation()
+        guard await currentSettings() == settings else { throw CancellationError() }
         let response: AIRankedMatchesResponse = try await provider.completeJSON(
             systemPrompt: AIPromptLibrary.naturalSearchSystemPrompt,
             userPrompt: userPrompt,
@@ -80,15 +92,20 @@ struct SearchOrchestrator: Sendable {
             timeout: 45
         )
 
-        // 4. Store in local SQLite cache tied to current catalog_version
-        try? await core.storeAICache(AiCacheStoreRequestDTO(
-            query: trimmed,
-            provider: providerName,
-            model: modelName,
-            matches: response.matches
-        ))
+        try Task.checkCancellation()
+        guard await currentSettings() == settings else { throw CancellationError() }
+        let allowed = Set(candidates.candidate_ids)
+        let matches = response.matches.filter { allowed.contains($0.doc_id) }
+        if canCache {
+            try? await core.storeAICache(AiCacheStoreRequestDTO(
+                query: trimmed,
+                provider: providerName,
+                model: modelName,
+                matches: matches
+            ))
+        }
 
-        let docs = try await hydrateMatches(response.matches, fromCache: false)
+        let docs = try await hydrateMatches(matches, fromCache: false)
         return NaturalSearchOutcome(
             documents: docs,
             fromCache: false,

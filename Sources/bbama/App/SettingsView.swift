@@ -9,10 +9,12 @@ final class SettingsViewUIState: ObservableObject {
     @Published var isTestingConnection: Bool = false
     @Published var newExcludedDir: String = ""
     @Published var showInstallConfirm: Bool = false
+    @Published var newAIExcludedDir: String = ""
 }
 
 struct SettingsView: View {
     @StateObject private var ui = SettingsViewUIState()
+    @StateObject private var recorder = HotkeyRecorderModel()
     @ObservedObject var state: AppState
     @ObservedObject var settingsStore: SettingsStore
 
@@ -33,6 +35,9 @@ struct SettingsView: View {
             indexingTab
                 .tabItem { Label("인덱싱", systemImage: "folder.badge.gearshape") }
 
+            ClipboardSettingsTab(settingsStore: settingsStore, monitor: state.clipboardHistory)
+                .tabItem { Label("클립보드", systemImage: "doc.on.clipboard") }
+
             diagnosticsTab
                 .tabItem { Label("상태 · 캐시", systemImage: "chart.bar.doc.horizontal") }
 
@@ -41,6 +46,9 @@ struct SettingsView: View {
         }
         .padding(16)
         .frame(width: 560, height: 430)
+        .onDisappear {
+            recorder.cancel()
+        }
         .onAppear {
             ui.launchAtLogin = settingsStore.isLaunchAtLoginEnabled
             Task { await state.refreshStats() }
@@ -48,17 +56,89 @@ struct SettingsView: View {
     }
 
     // MARK: - 1. General Tab
+    private static let customHotkeyTag = "custom"
+
+    /// Radio selection: a preset's rawValue, or "custom" when a recorded shortcut is active.
+    private var hotkeyChoice: Binding<String> {
+        Binding(
+            get: {
+                settingsStore.settings.customHotkey == nil
+                    ? settingsStore.settings.hotkeyPreset.rawValue
+                    : Self.customHotkeyTag
+            },
+            set: { value in
+                if let preset = HotkeyPreset(rawValue: value) {
+                    recorder.cancel()
+                    settingsStore.settings.hotkeyPreset = preset
+                    settingsStore.settings.customHotkey = nil
+                } else if settingsStore.settings.customHotkey == nil {
+                    startRecordingHotkey()
+                }
+            }
+        )
+    }
+
+    private func startRecordingHotkey() {
+        recorder.onRecordingChanged = { [weak state] recording in
+            state?.onHotkeyRecordingChanged?(recording)
+        }
+        recorder.start { shortcut in
+            // Request consent only for an explicit choice, never at launch or on cancel.
+            if shortcut.isDoubleTap {
+                _ = HotkeyManager.isAccessibilityTrusted(prompt: true)
+            }
+            settingsStore.settings.customHotkey = shortcut
+        }
+    }
+
     private var generalTab: some View {
         Form {
             Section("글로벌 런처 단축키") {
-                Picker("런처 열기 단축키", selection: $settingsStore.settings.hotkeyPreset) {
+                Picker("런처 열기 단축키", selection: hotkeyChoice) {
                     ForEach(HotkeyPreset.allCases) { preset in
-                        Text(preset.displayName).tag(preset)
+                        Text(preset.displayName).tag(preset.rawValue)
                     }
+                    Text("직접 지정").tag(Self.customHotkeyTag)
                 }
                 .pickerStyle(.radioGroup)
 
-                if settingsStore.settings.hotkeyPreset == .commandSpace {
+                HStack {
+                    Text("직접 지정한 단축키")
+                    Spacer()
+                    HotkeyRecorderField(
+                        recorder: recorder,
+                        shortcut: settingsStore.settings.customHotkey,
+                        onStart: startRecordingHotkey
+                    )
+                    if settingsStore.settings.customHotkey != nil && !recorder.isRecording {
+                        Button("지우기") {
+                            settingsStore.settings.customHotkey = nil
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                if let hint = recorder.hint {
+                    Text(hint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let error = state.hotkeyRegistrationError, !recorder.isRecording {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                    if settingsStore.settings.activeHotkey.isDoubleTap {
+                        Button("손쉬운 사용 설정 열기") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                if settingsStore.settings.activeHotkey.hasSameKeys(as: HotkeyPreset.commandSpace.shortcut) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("⌘Space로 Spotlight를 대체하려면 macOS 시스템 설정에서 기본 Spotlight 단축키를 꺼주세요.")
                             .font(.caption)
@@ -73,6 +153,10 @@ struct SettingsView: View {
                     .padding(.top, 4)
                 }
             }
+            // Opt-in currency conversion (uses the network only while it is on).
+            CurrencySettingsSection(settingsStore: settingsStore)
+
+            DuplicateCollapseSettingsSection(settings: $settingsStore.settings)
 
             Section("시작 옵션") {
                 Toggle("로그인 시 bbama 자동 실행", isOn: $ui.launchAtLogin)
@@ -98,6 +182,8 @@ struct SettingsView: View {
                     .controlSize(.small)
                 }
             }
+
+            WebSearchSettingsSection(settingsStore: settingsStore)
         }
         .formStyle(.grouped)
     }
@@ -170,8 +256,75 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            privacySection
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: - AI privacy
+    private var privacySection: some View {
+        Section("개인정보 보호") {
+            Toggle("AI로 보내기 전에 민감정보 가리기", isOn: $settingsStore.settings.maskSensitiveForAI)
+            Text("주민등록번호, 사업자·법인등록번호, 계좌번호, 카드번호, 전화번호, 이메일을 [주민번호] 같은 표시로 바꿔서 보냅니다. 이 Mac 안에서만 처리되고, 색인과 즉시 검색에는 원래 내용이 그대로 남습니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Text("AI로 보내지 않을 폴더")
+            HStack {
+                TextField("폴더 경로 (예: ~/Documents/계약서)", text: $ui.newAIExcludedDir)
+                Button("추가") {
+                    addAIExcludedDir(ui.newAIExcludedDir)
+                    ui.newAIExcludedDir = ""
+                }
+                .disabled(ui.newAIExcludedDir.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("폴더 선택…") {
+                    chooseAIExcludedDir()
+                }
+            }
+
+            if settingsStore.settings.aiExcludedDirs.isEmpty {
+                Text("지정한 폴더가 없습니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(settingsStore.settings.aiExcludedDirs, id: \.self) { dir in
+                    HStack {
+                        Text(dir).font(.caption).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button(role: .destructive) {
+                            settingsStore.settings.aiExcludedDirs.removeAll { $0 == dir }
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+            Text("이 폴더(하위 폴더 포함)의 문서는 기억 카드를 만들지 않고 AI 검색 후보에서도 빠집니다. 즉시 검색에는 그대로 나옵니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func addAIExcludedDir(_ raw: String) {
+        var path = (raw.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+        guard path.hasPrefix("/"), !settingsStore.settings.aiExcludedDirs.contains(path) else { return }
+        settingsStore.settings.aiExcludedDirs.append(path)
+    }
+
+    private func chooseAIExcludedDir() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "AI 제외"
+        panel.message = "AI로 보내지 않을 폴더를 선택하세요."
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            addAIExcludedDir(url.path)
+        }
     }
 
     /// Optional local AI gateway address with inline validation and a data-flow explanation.
@@ -193,7 +346,7 @@ struct SettingsView: View {
     private var indexingTab: some View {
         Form {
             Section("스캔 범위 및 자동 제외") {
-                Text("홈 폴더(~) 전체를 스캔하며 시스템(~/Library), iCloud, Google Drive·Dropbox·OneDrive, 숨김 폴더(.), 개발 캐시(node_modules, .git, target 등)는 자동 제외됩니다.")
+                Text("홈 폴더(~) 전체를 스캔합니다. 숨김 폴더(.)와 아래 '기본 제외 폴더'는 건너뛰며, ~/Library 안에 있는 클라우드 폴더(OneDrive·Google Drive·Dropbox·iCloud)는 '추가 포함 폴더'에 넣어야 검색됩니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -225,6 +378,8 @@ struct SettingsView: View {
                 }
             }
 
+            IndexScopeSettingsSections(settingsStore: settingsStore)
+
             Section("대상 문서 확장자 & kordoc 워커") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 72))], spacing: 6) {
                     ForEach(allExtensions, id: \.self) { ext in
@@ -250,6 +405,13 @@ struct SettingsView: View {
 
                 TextField("bun 경로", text: $settingsStore.settings.bunPath, prompt: Text("비워 두면 앱에 포함된 Bun 사용"))
                 TextField("kordoc-worker.mjs 경로", text: $settingsStore.settings.kordocWorkerPath)
+            }
+
+            Section("런처 검색 결과") {
+                Toggle("폴더도 검색 결과에 보여주기", isOn: $settingsStore.settings.searchFolders)
+                Text("색인된 문서가 들어 있는 폴더를 이름으로 찾습니다 (예: 「위탁」 → 02.위탁). 최대 3개까지 보이고, ↩ 폴더 열기 · ⌘↩ 상위 폴더에서 보기.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

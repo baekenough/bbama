@@ -307,7 +307,7 @@ impl Database {
         limit: i32,
         excluded_dirs: &[String],
     ) -> DbResult<Vec<PendingCardDoc>> {
-        let excluded = crate::search::ai_privacy::normalize_excluded_dirs(excluded_dirs);
+        let mut excluded = crate::search::ai_privacy::Exclusions::new(excluded_dirs);
         let limit = limit.max(1) as usize;
         // No SQL LIMIT when filtering: rows are stepped lazily and we stop once `limit` are kept.
         let sql_limit: i64 = if excluded.is_empty() { limit as i64 } else { -1 };
@@ -328,7 +328,7 @@ impl Database {
                 break;
             }
             let path: String = row.get(8)?;
-            if crate::search::ai_privacy::is_under_any_dir(&path, &excluded) {
+            if excluded.excludes(&path) {
                 continue;
             }
             let mtime: f64 = row.get(4)?;

@@ -259,6 +259,7 @@ pub struct AiCandidatesResponse {
     pub stable_catalog_text: String,
     pub fts_hint_doc_ids: Vec<i64>,
     pub graph_hint_doc_ids: Vec<i64>,
+    pub candidate_ids: Vec<i64>,
     pub candidate_count: usize,
 }
 

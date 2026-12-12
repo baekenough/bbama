@@ -44,6 +44,47 @@ pub fn is_under_any_dir(path: &str, dirs: &[String]) -> bool {
     })
 }
 
+/// Resolve each distinct parent once per request. If an indexed folder is
+/// offline, we cannot establish that it is outside the user's exclusions.
+pub struct Exclusions {
+    dirs: Vec<String>,
+    parents: std::collections::HashMap<std::path::PathBuf, bool>,
+}
+
+impl Exclusions {
+    pub fn new(raw: &[String]) -> Self {
+        let mut dirs = normalize_excluded_dirs(raw);
+        for dir in dirs.clone() {
+            if let Ok(target) = std::fs::canonicalize(dir) {
+                let physical = normalize_hangul_nfc(&target.to_string_lossy());
+                if !dirs.contains(&physical) {
+                    dirs.push(physical);
+                }
+            }
+        }
+        Self { dirs, parents: Default::default() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.dirs.is_empty()
+    }
+
+    pub fn excludes(&mut self, path: &str) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        if is_under_any_dir(path, &self.dirs) {
+            return true;
+        }
+        let Some(parent) = std::path::Path::new(path).parent() else { return true };
+        *self.parents.entry(parent.to_path_buf()).or_insert_with(|| {
+            parent.canonicalize().map_or(true, |physical| {
+                is_under_any_dir(&physical.to_string_lossy(), &self.dirs)
+            })
+        })
+    }
+}
+
 fn is_number_char(c: char) -> bool {
     c.is_ascii_digit() || matches!(c, '-' | '.' | '*' | ' ')
 }
@@ -101,6 +142,25 @@ mod tests {
         let home = std::env::var("HOME").unwrap();
         let tilde = normalize_excluded_dirs(&["~/Secret".to_string(), "  ".to_string(), "relative/x".to_string()]);
         assert_eq!(tilde, vec![format!("{}/Secret", home.trim_end_matches('/'))]);
+    }
+
+    #[test]
+    fn exclusions_apply_to_both_names_and_skip_inaccessible_parents() {
+        let home = std::env::temp_dir().join(format!("bbama-ai-alias-{}", std::process::id()));
+        let real = home.join("private");
+        let sibling = home.join("private2");
+        let alias = home.join("alias");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        for dir in [&alias, &real] {
+            let mut excluded = Exclusions::new(&[dir.to_string_lossy().into_owned()]);
+            for path in [&real, &alias, &home.join("offline")] {
+                assert!(excluded.excludes(&path.join("test.md").to_string_lossy()));
+            }
+            assert!(!excluded.excludes(&sibling.join("test.md").to_string_lossy()));
+        }
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

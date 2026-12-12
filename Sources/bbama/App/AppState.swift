@@ -401,6 +401,7 @@ final class AppState: ObservableObject {
                 let outcome = try await orch.naturalSearch(
                     query: trimmed,
                     settings: settings,
+                    currentSettings: { [settingsStore] in settingsStore.settings },
                     bypassCache: bypassCache
                 )
                 guard !Task.isCancelled else { return }
@@ -652,6 +653,7 @@ final class AppState: ObservableObject {
         defer { isBuildingCards = false }
         let msg = await cardBuilder.buildAllPending(
             settings: settingsStore.settings,
+            currentSettings: { [settingsStore] in settingsStore.settings },
             onProgress: { [weak self] status in
                 Task { @MainActor in self?.indexerStatus = status }
             },

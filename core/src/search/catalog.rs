@@ -1,7 +1,7 @@
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
-use crate::search::ai_privacy::{is_under_any_dir, normalize_excluded_dirs, truncate_chars_whole_numbers as truncate_chars};
+use crate::search::ai_privacy::{Exclusions, truncate_chars_whole_numbers as truncate_chars};
 use crate::db::{Database, DbResult, format_unix_date, graph, now_unix};
 use crate::models::{
     AiCacheLookupResponse, AiCacheStoreRequest, AiCandidatesResponse, AiMatchEntry, InstantItem,
@@ -131,7 +131,7 @@ pub fn collect_ai_candidates(
     excluded_dirs: &[String],
 ) -> DbResult<AiCandidatesResponse> {
     let catalog_version = db.catalog_version()?;
-    let excluded_dirs = normalize_excluded_dirs(excluded_dirs);
+    let mut excluded_dirs = Exclusions::new(excluded_dirs);
     let mut excluded_ids: BTreeSet<i64> = BTreeSet::new();
     if !excluded_dirs.is_empty() {
         let mut stmt = db
@@ -140,7 +140,7 @@ pub fn collect_ai_candidates(
         let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
         for r in rows {
             let (id, path) = r?;
-            if is_under_any_dir(&path, &excluded_dirs) {
+            if excluded_dirs.excludes(&path) {
                 excluded_ids.insert(id);
             }
         }
@@ -162,6 +162,7 @@ pub fn collect_ai_candidates(
             stable_catalog_text: String::new(),
             fts_hint_doc_ids: vec![],
             graph_hint_doc_ids: vec![],
+            candidate_ids: vec![],
             candidate_count: 0,
         });
     }
@@ -288,6 +289,7 @@ pub fn collect_ai_candidates(
         stable_catalog_text: lines.join("\n"),
         fts_hint_doc_ids: fts_hint_doc_ids.into_iter().filter(|id| included.contains(id)).collect(),
         graph_hint_doc_ids: graph_hint_doc_ids.into_iter().filter(|id| included.contains(id)).collect(),
+        candidate_ids: included.into_iter().collect(),
         candidate_count: lines.len(),
     })
 }

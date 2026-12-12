@@ -220,6 +220,7 @@ struct AiCandidatesResponseDTO: Codable, Sendable {
     let stable_catalog_text: String
     let fts_hint_doc_ids: [Int64]
     let graph_hint_doc_ids: [Int64]
+    let candidate_ids: [Int64]
     let candidate_count: Int
 }
 

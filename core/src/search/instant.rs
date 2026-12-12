@@ -21,7 +21,8 @@ pub fn instant_search(
     // Date / folder filters (`최근7일`, `폴더:위탁`) take a separate document-only path. Korean type keys
     // (`엑셀:`) are rewritten into extension words for the filter below; other queries are untouched.
     let parsed = filters::parse(&normalized_query, req.utc_offset_secs.unwrap_or(0), crate::db::now_unix());
-    if parsed.is_active() {
+    // A complete date expression can also start with a standalone filter token (오늘 + 1일).
+    if parsed.is_active() && crate::search::dates::evaluate(&normalized_query).is_empty() {
         return filters::filtered_search(db, &parsed, req.limit.clamp(1, 30), started);
     }
     let normalized_query = parsed.rewritten.unwrap_or(normalized_query);

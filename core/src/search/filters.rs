@@ -203,7 +203,7 @@ pub fn filtered_search(
 }
 
 fn where_clause(parsed: &ParsedQuery, args: &mut Vec<Value>) -> String {
-    let mut conds: Vec<String> = Vec::new();
+    let mut conds = vec!["d.parse_status = 'ok'".to_string()];
     if !parsed.exts.is_empty() {
         let marks = vec!["?"; parsed.exts.len()].join(", ");
         conds.push(format!("LOWER(d.ext) IN ({marks})"));
@@ -221,7 +221,7 @@ fn where_clause(parsed: &ParsedQuery, args: &mut Vec<Value>) -> String {
         conds.push("LOWER(d.folder_path) LIKE ? ESCAPE '\\'".into());
         args.push(Value::Text(format!("%{}%", escape_like(f))));
     }
-    if conds.is_empty() { "1".into() } else { conds.join(" AND ") }
+    conds.join(" AND ")
 }
 
 fn list_by_recency(db: &Database, parsed: &ParsedQuery, limit: usize) -> DbResult<Vec<InstantItem>> {
@@ -776,10 +776,19 @@ mod tests {
             let parsed = parser::markdown::parse_native_file(&path, &home).unwrap();
             ids.insert(rel, db.upsert_parsed_document(&parsed).unwrap().doc_id);
         }
+        let failed = home.join("BrokenOnly/unparsed.pdf");
+        fs::create_dir_all(failed.parent().unwrap()).unwrap();
+        fs::write(&failed, b"fixture").unwrap();
+        db.mark_parse_failed(&crate::models::ParseFailureInput {
+            path: failed.to_string_lossy().into_owned(),
+            home_path: home.to_string_lossy().into_owned(),
+            error: "fixture".into(),
+        }).unwrap();
         let run = |q: &str| {
             instant::instant_search(
                 &db,
                 &InstantSearchRequest {
+                    include_folders: true,
                     query: q.into(),
                     utc_offset_secs: Some(KST),
                     apps: vec![AppEntryInput {
@@ -805,6 +814,12 @@ mod tests {
         };
         let set = |v: Vec<i64>| v.into_iter().collect::<std::collections::HashSet<_>>();
         let want = |names: &[&str]| names.iter().map(|n| ids[n]).collect::<std::collections::HashSet<_>>();
+
+        for query in [".pdf 폴더:BrokenOnly", "폴더:BrokenOnly unparsed", "오늘 unparsed"] {
+            assert!(run(query).items.is_empty(), "{query}");
+        }
+        assert!(run("오늘 + 1일").items.iter().any(|r| matches!(r, InstantItem::Calculator { .. })));
+        assert!(!run("오늘 계약서").filters.is_empty());
 
         // Unfiltered: apps + documents as before, no chips.
         let r = run("정산");

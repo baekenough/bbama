@@ -214,6 +214,13 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_sections_doc ON sections(doc_id, seq);
 
+            -- Shared by AI search, card generation and late card writes. Keep in sync
+            -- with LockedFileDetector.previewMarker. Local search still uses documents.
+            CREATE TEMP VIEW IF NOT EXISTS ai_documents AS
+                SELECT * FROM documents
+                WHERE parse_status = 'ok'
+                  AND COALESCE(preview_text, '') != '🔒 암호 걸린 파일 · 파일명으로만 검색';
+
             CREATE TABLE IF NOT EXISTS memory_cards (
                 doc_id            INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
                 content_hash      TEXT NOT NULL,

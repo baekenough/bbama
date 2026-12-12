@@ -64,6 +64,12 @@ struct KordocRunner: Sendable {
             throw KordocRunnerError.workerScriptNotFound(workerScriptPath)
         }
 
+        // Old Word (.doc) and RTF go to macOS textutil: kordoc reads OLE files as HWP and fails.
+        if files.contains(where: LegacyDocExtractor.handles) {
+            let legacy = await LegacyDocExtractor.extractAll(files.filter(LegacyDocExtractor.handles), maxChars: maxChars)
+            return legacy + (try await parseBatch(files: files.filter { !LegacyDocExtractor.handles($0) }, maxChars: maxChars))
+        }
+
         let payload: [String: Any] = [
             "files": files,
             "maxChars": maxChars

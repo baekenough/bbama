@@ -6,6 +6,18 @@ use crate::models::{ParsedDocInput, SectionInput};
 
 /// Parse native text formats (.md, .txt, .csv) directly in Rust with heading-aware section splitting.
 pub fn parse_native_file(file_path: &Path, home_path: &Path) -> DbResult<ParsedDocInput> {
+    // Cloud placeholder (online-only): reading it would download it. Index name/path only.
+    if crate::scanner::walker::is_dataless_path(file_path) {
+        return Ok(ParsedDocInput {
+            path: file_path.to_string_lossy().to_string(),
+            home_path: home_path.to_string_lossy().to_string(),
+            title: None,
+            toc: vec![],
+            has_tables: false,
+            preview: String::new(),
+            sections: vec![],
+        });
+    }
     let bytes = std::fs::read(file_path)?;
     let text = String::from_utf8_lossy(&bytes).to_string();
     let ext = file_path

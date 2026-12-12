@@ -31,6 +31,13 @@ impl<T: Serialize> FfiResponse<T> {
 pub struct ScanConfig {
     #[serde(default)]
     pub extra_excluded_dirs: Vec<String>,
+    /// Extra scan roots in addition to the primary root (e.g. ~/OneDrive, which is a symlink into
+    /// ~/Library/CloudStorage and is therefore never reached from the home walk).
+    #[serde(default)]
+    pub extra_included_dirs: Vec<String>,
+    /// Names from DEFAULT_EXCLUDED_DIR_NAMES that the user switched off.
+    #[serde(default)]
+    pub disabled_default_excludes: Vec<String>,
     #[serde(default)]
     pub allowed_extensions: Vec<String>,
     #[serde(default = "default_max_file_size")]
@@ -45,6 +52,8 @@ impl Default for ScanConfig {
     fn default() -> Self {
         Self {
             extra_excluded_dirs: vec![],
+            extra_included_dirs: vec![],
+            disabled_default_excludes: vec![],
             allowed_extensions: vec![],
             max_file_size_bytes: default_max_file_size(),
         }
@@ -56,6 +65,9 @@ pub struct ScanDiffResult {
     pub native_files: Vec<String>,
     pub kordoc_files: Vec<String>,
     pub deleted_paths: Vec<String>,
+    /// Cloud "online-only" (dataless) files: index by name/path only, never read their content.
+    #[serde(default)]
+    pub placeholder_files: Vec<String>,
     pub unchanged_count: usize,
     pub scanned_total: usize,
 }
@@ -147,10 +159,19 @@ pub struct AppEntryInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstantSearchRequest {
     pub query: String,
+    /// Local UTC offset in seconds for calendar date filters (`오늘`, `이번달`). Absent = UTC.
+    #[serde(default)]
+    pub utc_offset_secs: Option<i64>,
     #[serde(default)]
     pub apps: Vec<AppEntryInput>,
     #[serde(default = "default_instant_limit")]
     pub limit: usize,
+    #[serde(default = "default_include_folders")]
+    pub include_folders: bool,
+}
+
+fn default_include_folders() -> bool {
+    true
 }
 
 fn default_instant_limit() -> usize {
@@ -172,6 +193,18 @@ pub enum InstantItem {
         bundle_id: String,
         score: f64,
     },
+    /// A folder that holds indexed documents (directly or in subfolders).
+    Folder {
+        /// Absolute path on disk (as stored by the scanner, so it opens as-is).
+        path: String,
+        /// Folder name, Hangul NFC-normalized.
+        name: String,
+        /// Parent folder relative to the home folder (`~` for the home folder itself).
+        parent_path: String,
+        /// Number of indexed documents inside, including subfolders.
+        doc_count: i64,
+        score: f64,
+    },
     Document {
         doc_id: i64,
         path: String,
@@ -188,6 +221,9 @@ pub enum InstantItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstantSearchResponse {
     pub items: Vec<InstantItem>,
+    /// Active launcher filters (type / date / folder), omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<crate::search::filters::FilterChip>,
     pub suggest_ai: bool,
     pub elapsed_ms: f64,
 }
@@ -261,4 +297,37 @@ pub struct FailedDocumentDto {
     pub folder_path: String,
     pub error: String,
     pub indexed_at: f64,
+}
+
+/// One extracted section of a document, for the in-launcher text preview.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DocumentTextSection {
+    pub heading: String,
+    pub content: String,
+}
+
+/// Stored text of one indexed document (used by the ⌘Y text preview for formats
+/// Quick Look cannot render, such as HWP/HWPX).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DocumentTextDto {
+    /// False when no document with the requested id is in the index.
+    pub found: bool,
+    pub doc_id: i64,
+    pub path: String,
+    pub filename: String,
+    pub folder_path: String,
+    pub ext: String,
+    pub mtime: f64,
+    pub mtime_date: String,
+    pub toc_text: String,
+    /// "ok" or "failed".
+    pub parse_status: String,
+    pub parse_error: Option<String>,
+    pub sections: Vec<DocumentTextSection>,
+    /// Characters returned in `sections` (headings + contents).
+    pub returned_chars: usize,
+    /// Characters stored for the whole document.
+    pub total_chars: usize,
+    /// True when `sections` was cut at `max_chars`.
+    pub truncated: bool,
 }

@@ -122,11 +122,13 @@ final class CoreBridge: @unchecked Sendable {
     }
 
     func instantSearch(_ req: InstantSearchRequestDTO) async throws -> InstantSearchResponseDTO {
-        try await Task.detached(priority: .high) { [self] in
+        let res = try await Task.detached(priority: .high) { [self] in
             let json = try self.encodeJSON(req)
             let ptr = json.withCString { bbama_instant_search(self.handle, $0) }
-            return try self.decodeCString(ptr, as: InstantSearchResponseDTO.self)
+            return try self.decodeCString(ptr, as: TolerantInstantSearchResponse.self).response
         }.value
+        await DuplicateCopiesStore.shared.absorb(res)
+        return res
     }
 
     func lookupAICache(query: String, provider: String, model: String) async throws -> AiCacheLookupResponseDTO {
@@ -172,6 +174,15 @@ final class CoreBridge: @unchecked Sendable {
             let json = try self.encodeJSON(ids)
             let ptr = json.withCString { bbama_get_documents_by_ids(self.handle, $0) }
             return try self.decodeCString(ptr, as: [DocumentSummaryDTO].self)
+        }.value
+    }
+
+    /// Stored text of one indexed document for the in-launcher preview.
+    /// `maxChars <= 0` uses the core's default cap.
+    func getDocumentText(docId: Int64, maxChars: Int32 = 0) async throws -> DocumentTextDTO {
+        try await Task.detached(priority: .userInitiated) { [self] in
+            let ptr = bbama_get_document_text(self.handle, docId, maxChars)
+            return try self.decodeCString(ptr, as: DocumentTextDTO.self)
         }.value
     }
 

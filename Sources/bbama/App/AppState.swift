@@ -280,6 +280,7 @@ final class AppState: ObservableObject {
         } else {
             nextRows.append(contentsOf: instantRows)
         }
+        nextRows = withCurrencyRows(nextRows, for: trimmed)
 
         self.rows = nextRows
         if selectedIndex >= nextRows.count {

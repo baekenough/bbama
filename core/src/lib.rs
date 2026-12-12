@@ -98,6 +98,23 @@ where
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn bbama_parse_amount(amount: *const c_char) -> i64 {
+    cstr_to_str(amount)
+        .ok()
+        .and_then(search::money::parse_amount)
+        .and_then(|n| i64::try_from(n).ok())
+        .unwrap_or(-1)
+}
+
+#[test]
+fn currency_and_calculator_share_korean_units() {
+    assert_eq!(bbama_parse_amount(c"1억2천".as_ptr()), 120_000_000);
+    assert_eq!(bbama_parse_amount(c"1억2천만".as_ptr()), 120_000_000);
+    assert_eq!(bbama_parse_amount(c"12만5천".as_ptr()), 125_000);
+    assert_eq!(bbama_parse_amount(c"1만2억".as_ptr()), -1);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn bbama_open(db_path: *const c_char) -> *mut BbamaCore {
     let res = std::panic::catch_unwind(|| {
         let path_str = cstr_to_str(db_path).ok()?;

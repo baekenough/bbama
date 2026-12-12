@@ -67,6 +67,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     /// Empty means "use the Bun bundled in the app" (falls back to a system Bun).
     var bunPath: String = ""
     var kordocWorkerPath: String = ""
+    /// Alfred-style launcher web search keywords ("n 검색어" → 네이버).
+    var webSearchKeywords: [WebSearchKeyword] = WebSearchKeyword.defaults
 
     var claudeSearchModel: String = "haiku"
     var claudeCardModel: String = "sonnet"
@@ -112,6 +114,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         codexCardModel = field(.codexCardModel, codexCardModel)
         claudeBaseURL = field(.claudeBaseURL, claudeBaseURL)
         codexBaseURL = field(.codexBaseURL, codexBaseURL)
+        webSearchKeywords = field(.webSearchKeywords, webSearchKeywords)
         hotkeyPreset = field(.hotkeyPreset, hotkeyPreset)
         extraExcludedDirs = field(.extraExcludedDirs, extraExcludedDirs)
         allowedExtensions = field(.allowedExtensions, allowedExtensions)

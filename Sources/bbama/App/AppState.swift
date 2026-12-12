@@ -7,10 +7,12 @@ enum LauncherRow: Identifiable {
     case aiTrigger(query: String, providerLabel: String)
     case aiDocument(RankedAIDocument)
     case instant(InstantItemDTO)
+    case webSearch(WebSearchMatch)
 
     var id: String {
         switch self {
         case .aiTrigger: return "ai-trigger"
+        case .webSearch(let match): return "web-search-\(match.keyword)"
         case .aiDocument(let doc): return doc.id
         case .instant(let item): return item.id
         }
@@ -18,7 +20,7 @@ enum LauncherRow: Identifiable {
 
     var filePath: String? {
         switch self {
-        case .aiTrigger: return nil
+        case .aiTrigger, .webSearch: return nil
         case .aiDocument(let doc): return doc.path
         case .instant(let item):
             switch item {
@@ -285,9 +287,16 @@ final class AppState: ObservableObject {
 
     private func rebuildRows(for trimmed: String, instantItems: [InstantItemDTO], suggestAI: Bool) {
         var nextRows: [LauncherRow] = []
+        let showAIDocs = !lastAIRankedDocs.isEmpty && trimmed == lastAIQuery
 
-        if !lastAIRankedDocs.isEmpty && trimmed == lastAIQuery {
+        if showAIDocs {
             nextRows.append(contentsOf: lastAIRankedDocs.map { .aiDocument($0) })
+        }
+
+        // "<keyword> <text>" (e.g. "n 견적서") offers a web search as the first row;
+        // after an explicit AI search it goes below the AI results so Enter still opens the top AI match.
+        if let webMatch = WebSearchMatcher.match(query: trimmed, keywords: settingsStore.settings.webSearchKeywords) {
+            nextRows.append(.webSearch(webMatch))
         }
 
         let aiDocIds = Set(lastAIRankedDocs.map(\.docId))
@@ -316,10 +325,19 @@ final class AppState: ObservableObject {
         }
         nextRows = withCurrencyRows(nextRows, for: trimmed)
 
-        self.rows = nextRows
-        if selectedIndex >= nextRows.count {
-            selectedIndex = 0
+        // Entering a web keyword selects the browser action. Subsequent local
+        // results must not undo an explicit selection within that search.
+        var nextIndex = nextRows.indices.contains(selectedIndex) ? selectedIndex : 0
+        if case .webSearch? = nextRows.first {
+            if rows.first?.id != nextRows.first?.id {
+                nextIndex = 0
+            } else if rows.indices.contains(selectedIndex) {
+                let selectedID = rows[selectedIndex].id
+                nextIndex = nextRows.firstIndex { $0.id == selectedID } ?? 0
+            }
         }
+        self.rows = nextRows
+        selectedIndex = nextIndex
     }
 
     func triggerAISearch(bypassCache: Bool = false) {
@@ -408,6 +426,14 @@ final class AppState: ObservableObject {
 
         case .aiDocument(let doc):
             openFile(path: doc.path, docId: doc.docId, revealInFinder: revealInFinder)
+
+        case .webSearch(let match):
+            if NSWorkspace.shared.open(match.url) {
+                addLog("웹 검색: \(match.name) '\(match.text)'")
+                onRequestHideLauncher?()
+            } else {
+                aiErrorText = "\(match.name) 검색 주소를 열지 못했습니다"
+            }
 
         case .instant(let item):
             switch item {

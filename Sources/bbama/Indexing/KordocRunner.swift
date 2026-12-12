@@ -54,8 +54,11 @@ final class KordocProcessRegistry: @unchecked Sendable {
 struct KordocRunner: Sendable {
     let bunPath: String
     let workerScriptPath: String
+    var ocrEnabled = false
 
     func parseBatch(files: [String], maxChars: Int = 40_000) async throws -> [KordocWorkerResult] {
+        // Images (and scanned PDFs) are recognized on-device with Vision when 이미지 글자 검색 is on.
+        if let routed = try await ImageOCRRouter.route(files: files, maxChars: maxChars, runner: self) { return routed }
         guard !files.isEmpty else { return [] }
         // Password-protected Office files: searchable by name with a lock note, not a parse error.
         let (locked, unlocked) = LockedFileDetector.partition(files)

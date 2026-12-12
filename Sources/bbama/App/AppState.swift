@@ -6,6 +6,7 @@ import os
 enum LauncherRow: Identifiable {
     case aiTrigger(query: String, providerLabel: String)
     case aiDocument(RankedAIDocument)
+    case clipboard(ClipboardEntry)
     case instant(InstantItemDTO)
     case webSearch(WebSearchMatch)
 
@@ -15,6 +16,7 @@ enum LauncherRow: Identifiable {
         case .webSearch(let match): return "web-search-\(match.keyword)"
         case .aiDocument(let doc): return doc.id
         case .instant(let item): return item.id
+        case .clipboard(let entry): return "clipboard-\(entry.id.uuidString)"
         }
     }
 
@@ -29,6 +31,7 @@ enum LauncherRow: Identifiable {
             case .folder(let path, _, _, _, _): return path
             case .document(_, let path, _, _, _, _, _, _, _): return path
             }
+        case .clipboard: return nil
         }
     }
 
@@ -69,6 +72,7 @@ struct ActivityLogEntry: Identifiable {
 final class AppState: ObservableObject {
     let settingsStore: SettingsStore
     let appScanner: AppBundleScanner
+    let clipboardHistory: ClipboardMonitor
     let core: CoreBridge?
     let indexer: IndexingCoordinator?
     let cardBuilder: MemoryCardBuilder?
@@ -122,6 +126,7 @@ final class AppState: ObservableObject {
         let store = SettingsStore()
         self.settingsStore = store
         self.appScanner = AppBundleScanner()
+        self.clipboardHistory = ClipboardMonitor()
 
         do {
             let bridge = try CoreBridge(dbPath: SettingsStore.dbPath)
@@ -139,6 +144,7 @@ final class AppState: ObservableObject {
             self.indexerStatus = "DB 오류"
             addLog("코어 초기화 실패: \(error.localizedDescription)", isError: true)
         }
+        clipboardHistory.bind(to: store)
 
         store.$settings
             .map(\.activeHotkey)
@@ -290,6 +296,13 @@ final class AppState: ObservableObject {
     }
 
     private func rebuildRows(for trimmed: String, instantItems: [InstantItemDTO], suggestAI: Bool) {
+        // "cb" / "클립" (+ search text) shows only the clipboard history while it is turned on.
+        if clipboardHistory.isEnabled, let clipQuery = ClipboardSearch.parse(trimmed) {
+            self.rows = clipboardHistory.search(clipQuery).map { .clipboard($0) }
+            if selectedIndex >= rows.count { selectedIndex = 0 }
+            return
+        }
+
         var nextRows: [LauncherRow] = []
         let showAIDocs = !lastAIRankedDocs.isEmpty && trimmed == lastAIQuery
 
@@ -347,6 +360,7 @@ final class AppState: ObservableObject {
     func triggerAISearch(bypassCache: Bool = false) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let orch = searchOrchestrator else { return }
+        if clipboardHistory.isEnabled && ClipboardSearch.parse(trimmed) != nil { return }
 
         cancelAISearch()
         inFlightAIQuery = trimmed
@@ -427,6 +441,17 @@ final class AppState: ObservableObject {
         switch row {
         case .aiTrigger:
             triggerAISearch(bypassCache: false)
+
+        case .clipboard(let entry):
+            // ↩ pastes into the previous app; ⌘↩ only copies.
+            let outcome = clipboardHistory.restore(entry, paste: !revealInFinder) { onRequestHideLauncher?() }
+            switch outcome {
+            case .pasteRequested: addLog("클립보드 기록 붙여넣기 요청")
+            case .unavailable: addLog("기록이 만료되었거나 복사할 수 없습니다")
+            case .copied: addLog("클립보드 기록 복사됨")
+            case .copiedNeedsAccessibility:
+                addLog("클립보드 기록을 복사했습니다. 자동 붙여넣기는 손쉬운 사용 권한이 필요합니다 (⌘V로 붙여넣기).")
+            }
 
         case .aiDocument(let doc):
             openFile(path: doc.path, docId: doc.docId, revealInFinder: revealInFinder)

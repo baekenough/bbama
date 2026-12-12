@@ -2,6 +2,17 @@ import AppKit
 import Carbon
 import Foundation
 
+@MainActor
+private final class TestPasteboard: ClipboardPasteboard {
+    var changeCount = 0
+    var reads = 0
+    func readCapture() -> ClipboardCapture {
+        reads += 1
+        return ClipboardCapture(types: [], text: "private fixture")
+    }
+    func write(_ entry: ClipboardEntry) -> Bool { false }
+}
+
 @main
 struct LauncherTests {
     @MainActor static func main() throws {
@@ -31,6 +42,30 @@ struct LauncherTests {
         precondition(FileAction.actions(for: folder, fileExists: true) == [.open, .reveal, .copyPath])
         let file = FileActionTarget(path: #filePath, isApp: false)
         precondition(file.canModify && !FileActionTarget(path: file.path, isApp: true).canModify)
+        let board = TestPasteboard()
+        let store = folder.url.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let monitor = ClipboardMonitor(pasteboard: board, storeURL: store, tracksPreviousApp: false,
+                                       sourceApp: { ("test.app", "Test") })
+        var opt = ClipboardHistorySettings()
+        opt.enabled = true
+        opt.maxAgeDays = 1
+        opt.excludedBundleIDs = ["test.app"]
+        monitor.apply(opt)
+        board.changeCount += 1
+        monitor.poll()
+        precondition(board.reads == 0)
+        opt.excludedBundleIDs = []
+        monitor.apply(opt)
+        board.changeCount += 1
+        monitor.poll(now: Date().addingTimeInterval(-172800))
+        precondition(monitor.entryCount == 1)
+        let restart = ClipboardMonitor(pasteboard: board, storeURL: store, tracksPreviousApp: false)
+        restart.apply(opt)
+        let stored = try String(contentsOf: store, encoding: .utf8)
+        precondition(!stored.contains("private fixture") && restart.entryCount == 0)
+        monitor.poll()
+        precondition(monitor.entryCount == 0)
         print("Launcher regressions passed")
     }
 }

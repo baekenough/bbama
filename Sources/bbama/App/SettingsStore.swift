@@ -253,6 +253,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var claudeCardModel: String = "sonnet"
     var codexSearchModel: String = ""
     var codexCardModel: String = ""
+    /// Alfred-style clipboard history (off by default; stored only on this Mac).
+    var clipboardHistory = ClipboardHistorySettings()
 
     /// Optional local AI gateway addresses (ocx, magpie, ...). Empty = previous behavior, nothing extra is passed to the CLI.
     var claudeBaseURL: String = ""
@@ -307,6 +309,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         autoBuildCards = field(.autoBuildCards, autoBuildCards)
         searchFolders = field(.searchFolders, searchFolders)
         cardBatchSize = field(.cardBatchSize, cardBatchSize)
+        clipboardHistory = field(.clipboardHistory, clipboardHistory)
     }
 
     /// Gateway address for the active provider, trimmed ("" when unset).

@@ -260,6 +260,7 @@ struct LauncherView: View {
     private func sectionCategory(for row: LauncherRow) -> String? {
         switch row {
         case .aiTrigger: return nil
+        case .clipboard: return "클립보드 기록"
         case .aiDocument: return "AI 자연어 추천"
         case .webSearch: return "웹 검색"
         case .instant(let item):
@@ -285,9 +286,9 @@ struct LauncherView: View {
                     .font(.system(size: 24, weight: .medium))
                     .foregroundStyle(.secondary)
             }
-            Text(state.query.isEmpty
+            Text(ClipboardSearch.emptyStateText(query: state.query, enabled: state.clipboardHistory.isEnabled) ?? (state.query.isEmpty
                  ? "문서 \(state.stats.ok_documents)개 인덱싱됨 · 기억 카드 \(state.stats.memory_card_count)개"
-                 : "Tab 또는 Enter로 \(state.settingsStore.settings.provider.shortName) 자연어 검색을 실행하세요")
+                 : "Tab 또는 Enter로 \(state.settingsStore.settings.provider.shortName) 자연어 검색을 실행하세요"))
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
             Text("예: \"작년에 받은 견적서 뭐였지\" · \"ㅋㅋㅇ\" · \"1200 * 12\"")
@@ -703,6 +704,9 @@ private struct LauncherRowView: View {
                     .foregroundStyle(LinearGradient(colors: [.purple, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
             }
 
+        case .clipboard(let entry):
+            ClipboardRowViews.icon(entry, appScanner: appScanner)
+
         case .aiDocument(let doc):
             Image(nsImage: appScanner.icon(for: doc.path))
                 .resizable()
@@ -754,6 +758,9 @@ private struct LauncherRowView: View {
             Text("\(provider)로 내 문서에서 찾기: \"\(displayQuery)\"")
                 .font(.system(size: 13.5, weight: .semibold))
                 .lineLimit(1)
+
+        case .clipboard(let entry):
+            ClipboardRowViews.title(entry)
 
         case .aiDocument(let doc):
             HStack(spacing: 6) {
@@ -809,6 +816,9 @@ private struct LauncherRowView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+
+        case .clipboard(let entry):
+            ClipboardRowViews.detail(entry)
 
         case .aiDocument(let doc):
             VStack(alignment: .leading, spacing: 2) {
@@ -892,6 +902,9 @@ private struct LauncherRowView: View {
                 .padding(.vertical, 3)
                 .background(Color.purple.opacity(0.14))
                 .clipShape(Capsule())
+
+        case .clipboard:
+            ClipboardRowViews.badge(pasteOnEnter: ClipboardMonitor.pasteOnEnterForBadge)
 
         case .aiDocument(let doc):
             HStack(spacing: 4) {

@@ -244,6 +244,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     /// Empty means "use the Bun bundled in the app" (falls back to a system Bun).
     var bunPath: String = ""
     var kordocWorkerPath: String = ""
+    /// Alfred-style launcher web search keywords ("n 검색어" → 네이버).
+    var webSearchKeywords: [WebSearchKeyword] = WebSearchKeyword.defaults
 
     var claudeSearchModel: String = "haiku"
     var claudeCardModel: String = "sonnet"
@@ -254,6 +256,9 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var claudeBaseURL: String = ""
     var codexBaseURL: String = ""
 
+    /// Show folders (e.g. `02.위탁`) in launcher results next to documents and apps.
+    var searchFolders: Bool = true
+
     var hotkeyPreset: HotkeyPreset = .optionSpace
     /// User-recorded shortcut. When set it overrides `hotkeyPreset`.
     var customHotkey: HotkeyShortcut? = nil
@@ -261,7 +266,11 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var allowedExtensions: [String] = [
         "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv"
     ]
+    /// Show byte-identical copies (Downloads/Desktop, `name (1).ext`) as one search row with "외 N곳".
+    var collapseDuplicates: Bool = true
     var maxFileSizeMB: Int = 50
+    /// Launcher currency conversion with Hana Bank rates ("100 eur"). Off by default because it uses the network.
+    var currencyConversionEnabled: Bool = false
     var autoBuildCards: Bool = false
     var cardBatchSize: Int = 15
 
@@ -284,12 +293,16 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         codexCardModel = field(.codexCardModel, codexCardModel)
         claudeBaseURL = field(.claudeBaseURL, claudeBaseURL)
         codexBaseURL = field(.codexBaseURL, codexBaseURL)
+        webSearchKeywords = field(.webSearchKeywords, webSearchKeywords)
         hotkeyPreset = field(.hotkeyPreset, hotkeyPreset)
         customHotkey = field(.customHotkey, customHotkey)
         extraExcludedDirs = field(.extraExcludedDirs, extraExcludedDirs)
         allowedExtensions = field(.allowedExtensions, allowedExtensions)
+        collapseDuplicates = field(.collapseDuplicates, collapseDuplicates)
         maxFileSizeMB = field(.maxFileSizeMB, maxFileSizeMB)
+        currencyConversionEnabled = field(.currencyConversionEnabled, currencyConversionEnabled)
         autoBuildCards = field(.autoBuildCards, autoBuildCards)
+        searchFolders = field(.searchFolders, searchFolders)
         cardBatchSize = field(.cardBatchSize, cardBatchSize)
     }
 
@@ -346,7 +359,10 @@ struct BbamaSettings: Codable, Equatable, Sendable {
 @MainActor
 final class SettingsStore: ObservableObject {
     @Published var settings: BbamaSettings {
-        didSet { save() }
+        didSet {
+            save()
+            DuplicateCollapsePreference.set(settings.collapseDuplicates)
+        }
     }
 
     private let settingsURL: URL
@@ -380,7 +396,9 @@ final class SettingsStore: ObservableObject {
             loaded.bunPath = ""
         }
         let bunPathChanged = loaded.bunPath != originalBunPath
+        FolderSearchPreference.isEnabled = loaded.searchFolders
         self.settings = loaded
+        DuplicateCollapsePreference.set(loaded.collapseDuplicates)
         // didSet does not fire inside init, so persist load-time corrections explicitly.
         if workerPathChanged || bunPathChanged { save() }
     }
@@ -425,6 +443,7 @@ final class SettingsStore: ObservableObject {
     }
 
     private func save() {
+        FolderSearchPreference.isEnabled = settings.searchFolders
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(settings) {

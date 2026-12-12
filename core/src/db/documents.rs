@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::db::{Database, DbResult, format_unix_date, graph, now_unix};
 use crate::models::{
-    DocumentSummaryDto, EntityInput, ParseFailureInput, ParsedDocInput, PendingCardDoc,
+    DocumentSummaryDto, DocumentTextDto, DocumentTextSection, EntityInput, ParseFailureInput, ParsedDocInput, PendingCardDoc,
     SaveMemoryCardsRequest, UpsertResult,
 };
 use crate::scanner::walker::hash_file_blake3;
@@ -167,6 +167,87 @@ impl Database {
             ],
         )?;
         Ok(())
+    }
+
+    /// Returns the stored (extracted) text of one document, capped at `max_chars` characters.
+    /// A missing id yields `found: false`; a document whose parse failed yields no sections.
+    pub fn get_document_text(&self, doc_id: i64, max_chars: usize) -> DbResult<DocumentTextDto> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, path, filename, folder_path, ext, mtime, COALESCE(toc_text, ''),
+                        parse_status, parse_error
+                 FROM documents WHERE id = ?1",
+                params![doc_id],
+                |r| {
+                    Ok(DocumentTextDto {
+                        found: true,
+                        doc_id: r.get(0)?,
+                        path: r.get(1)?,
+                        filename: r.get(2)?,
+                        folder_path: r.get(3)?,
+                        ext: r.get(4)?,
+                        mtime: r.get(5)?,
+                        toc_text: r.get(6)?,
+                        parse_status: r.get(7)?,
+                        parse_error: r.get(8)?,
+                        ..Default::default()
+                    })
+                },
+            )
+            .optional()?;
+
+        let Some(mut dto) = row else {
+            return Ok(DocumentTextDto {
+                found: false,
+                doc_id,
+                ..Default::default()
+            });
+        };
+        dto.mtime_date = format_unix_date(dto.mtime);
+        if dto.parse_status != "ok" {
+            // Sections may be left over from an earlier successful parse; do not show stale text.
+            return Ok(dto);
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT heading_path, content FROM sections WHERE doc_id = ?1 ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![doc_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+
+        let mut budget = max_chars;
+        for sec in rows {
+            let (heading, content) = sec?;
+            let heading_chars = heading.chars().count();
+            let content_chars = content.chars().count();
+            dto.total_chars += heading_chars + content_chars;
+            if dto.truncated {
+                continue;
+            }
+            if heading_chars + content_chars <= budget {
+                budget -= heading_chars + content_chars;
+                dto.returned_chars += heading_chars + content_chars;
+                dto.sections.push(DocumentTextSection { heading, content });
+                continue;
+            }
+            // Cut inside this section (heading first, then as much content as fits).
+            dto.truncated = true;
+            let heading_kept = truncate_chars(&heading, budget);
+            let heading_kept_chars = heading_kept.chars().count();
+            let content_kept = truncate_chars(&content, budget - heading_kept_chars);
+            let kept = heading_kept_chars + content_kept.chars().count();
+            if kept > 0 {
+                dto.returned_chars += kept;
+                dto.sections.push(DocumentTextSection {
+                    heading: heading_kept,
+                    content: content_kept,
+                });
+            }
+            budget = 0;
+        }
+        Ok(dto)
     }
 
     pub fn delete_document(&mut self, path: &str) -> DbResult<bool> {

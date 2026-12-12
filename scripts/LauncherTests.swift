@@ -10,6 +10,9 @@ struct LauncherTests {
         precondition(TextPreviewPolicy.route(path: "/test.hwpx", ext: "hwpx", docId: 4, fileExists: true) == .text(docId: 4))
         precondition(CurrencyQueryParser.parse("1억2천원 usd")?.amount == 120_000_000)
         precondition(CurrencyQueryParser.parse("12.50 usd")?.amount == 12.5)
+        let web = WebSearchMatcher.match(query: "g 한글 & #1", keywords: WebSearchKeyword.defaults)!
+        precondition(URLComponents(url: web.url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "한글 & #1")
+        precondition(WebSearchMatcher.match(query: "g", keywords: WebSearchKeyword.defaults) == nil)
         print("Launcher regressions passed")
     }
 }

@@ -325,10 +325,19 @@ final class AppState: ObservableObject {
         }
         nextRows = withCurrencyRows(nextRows, for: trimmed)
 
-        self.rows = nextRows
-        if selectedIndex >= nextRows.count {
-            selectedIndex = 0
+        // Entering a web keyword selects the browser action. Subsequent local
+        // results must not undo an explicit selection within that search.
+        var nextIndex = nextRows.indices.contains(selectedIndex) ? selectedIndex : 0
+        if case .webSearch? = nextRows.first {
+            if rows.first?.id != nextRows.first?.id {
+                nextIndex = 0
+            } else if rows.indices.contains(selectedIndex) {
+                let selectedID = rows[selectedIndex].id
+                nextIndex = nextRows.firstIndex { $0.id == selectedID } ?? 0
+            }
         }
+        self.rows = nextRows
+        selectedIndex = nextIndex
     }
 
     func triggerAISearch(bypassCache: Bool = false) {

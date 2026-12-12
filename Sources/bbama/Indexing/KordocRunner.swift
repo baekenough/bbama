@@ -54,14 +54,28 @@ final class KordocProcessRegistry: @unchecked Sendable {
 struct KordocRunner: Sendable {
     let bunPath: String
     let workerScriptPath: String
+    var ocrEnabled = false
 
     func parseBatch(files: [String], maxChars: Int = 40_000) async throws -> [KordocWorkerResult] {
+        // Images (and scanned PDFs) are recognized on-device with Vision when 이미지 글자 검색 is on.
+        if let routed = try await ImageOCRRouter.route(files: files, maxChars: maxChars, runner: self) { return routed }
         guard !files.isEmpty else { return [] }
+        // Password-protected Office files: searchable by name with a lock note, not a parse error.
+        let (locked, unlocked) = LockedFileDetector.partition(files)
+        if !locked.isEmpty {
+            return locked.map(LockedFileDetector.lockedResult) + (try await parseBatch(files: unlocked, maxChars: maxChars))
+        }
         guard FileManager.default.isExecutableFile(atPath: bunPath) else {
             throw KordocRunnerError.binaryNotFound(bunPath)
         }
         guard FileManager.default.fileExists(atPath: workerScriptPath) else {
             throw KordocRunnerError.workerScriptNotFound(workerScriptPath)
+        }
+
+        // Old Word (.doc) and RTF go to macOS textutil: kordoc reads OLE files as HWP and fails.
+        if files.contains(where: LegacyDocExtractor.handles) {
+            let legacy = await LegacyDocExtractor.extractAll(files.filter(LegacyDocExtractor.handles), maxChars: maxChars)
+            return legacy + (try await parseBatch(files: files.filter { !LegacyDocExtractor.handles($0) }, maxChars: maxChars))
         }
 
         let payload: [String: Any] = [
@@ -115,7 +129,8 @@ struct KordocRunner: Sendable {
                 let errText = String(data: stderrData, encoding: .utf8) ?? ""
                 throw KordocRunnerError.executionFailed(process.terminationStatus, errText.trimmingCharacters(in: .whitespacesAndNewlines))
             }
-            return results
+            // kordoc reports encrypted PDF / XLS / HWP itself: keep those searchable by name too.
+            return results.map(LockedFileDetector.relabelIfLocked)
         }.value
     }
 }

@@ -4,6 +4,8 @@ actor IndexingCoordinator {
     private let core: CoreBridge
     private let homePath: String
     private var watcher: FSEventsWatcher?
+    private var watchedRoots: [String] = []
+    private var watchGetSettings: (@Sendable () async -> BbamaSettings)?
     private var isScanning = false
     private var pendingChangedPaths = Set<String>()
     private var debounceTask: Task<Void, Never>?
@@ -15,7 +17,9 @@ actor IndexingCoordinator {
     private var onStatusChange: (@Sendable (String) -> Void)?
     private var onStatsChanged: (@Sendable () -> Void)?
 
-    private static let ignoredSegments: Set<String> = [
+    /// Folder names skipped at any depth unless the user turns them off
+    /// (mirrors DEFAULT_EXCLUDED_DIR_NAMES in core/src/scanner/filter.rs).
+    static let defaultExcludedDirNames: [String] = [
         "Library", "Google Drive", "Dropbox", "OneDrive", "Applications",
         "Movies", "Music", "Pictures", "Public", "node_modules", "build",
         "dist", "target", "DerivedData", "Pods", "venv", "site-packages",
@@ -23,6 +27,37 @@ actor IndexingCoordinator {
         "sessions", "testdata", "fixtures", "coverage", "htmlcov", "logs",
         "bower_components"
     ]
+
+    /// A user-added scan root: `path` as entered (used for document paths, e.g. ~/OneDrive/...)
+    /// and `resolved` with symlinks resolved, which is what FSEvents reports.
+    struct ScanRoot: Sendable, Equatable {
+        let path: String
+        let resolved: String
+    }
+
+    static func includedRoots(_ settings: BbamaSettings) -> [ScanRoot] {
+        var seen = Set<String>()
+        return settings.extraIncludedDirs.compactMap { raw in
+            let expanded = (raw.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+            guard !expanded.isEmpty else { return nil }
+            let path = expanded.count > 1 && expanded.hasSuffix("/") ? String(expanded.dropLast()) : expanded
+            let resolved = (path as NSString).resolvingSymlinksInPath
+            guard seen.insert(resolved).inserted else { return nil }
+            return ScanRoot(path: path, resolved: resolved)
+        }
+    }
+
+    static func ignoredSegments(_ settings: BbamaSettings) -> Set<String> {
+        Set(defaultExcludedDirNames).subtracting(settings.disabledDefaultExcludes)
+    }
+
+    /// True for cloud "online-only" placeholders (SF_DATALESS). Uses lstat only, which never
+    /// triggers a download; reading such a file would.
+    nonisolated static func isDataless(_ path: String) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return st.st_flags & 0x4000_0000 != 0 // SF_DATALESS
+    }
 
     init(core: CoreBridge, homePath: String = NSHomeDirectory()) {
         self.core = core
@@ -37,15 +72,91 @@ actor IndexingCoordinator {
         self.onStatsChanged = onStatsChanged
     }
 
-    func startWatching(getSettings: @escaping @Sendable () async -> BbamaSettings) {
+    func startWatching(getSettings: @escaping @Sendable () async -> BbamaSettings) async {
+        watchGetSettings = getSettings
+        let settings = await getSettings()
+        let roots = watchRoots(for: settings)
         let watcher = FSEventsWatcher { [weak self] paths in
             guard let self else { return }
             Task {
                 await self.handleFSEvents(paths: paths, getSettings: getSettings)
             }
         }
-        watcher.start(rootPath: homePath)
+        watcher.start(rootPaths: roots)
         self.watcher = watcher
+        self.watchedRoots = roots
+    }
+
+    /// Re-targets the FSEvents stream after the user changes the included folders.
+    func refreshWatchedRoots() async {
+        guard let getSettings = watchGetSettings, let watcher else { return }
+        let roots = watchRoots(for: await getSettings())
+        guard roots != watchedRoots else { return }
+        watcher.start(rootPaths: roots)
+        watchedRoots = roots
+    }
+
+    private func watchRoots(for settings: BbamaSettings) -> [String] {
+        // FSEvents reports resolved paths, so watch the resolved roots.
+        var roots = [homePath]
+        for root in Self.includedRoots(settings) where !roots.contains(root.resolved) {
+            roots.append(root.resolved)
+        }
+        return roots
+    }
+
+    /// Maps an FSEvents path to the path the scanner uses for the same file and checks it
+    /// against the exclusion rules. Returns nil when the file should be ignored.
+    static func indexPath(
+        forEvent path: String,
+        homePath: String,
+        settings: BbamaSettings,
+        allowedExts: Set<String>
+    ) -> String? {
+        let ignored = ignoredSegments(settings)
+        let home = homePath.hasSuffix("/") ? String(homePath.dropLast()) : homePath
+
+        func eligible(relative: String) -> Bool {
+            for comp in relative.split(separator: "/") {
+                if comp.hasPrefix(".") { return false }
+                if ignored.contains(String(comp)) { return false }
+            }
+            return true
+        }
+
+        var candidate: String?
+        // 1. Under the home walk (same rule the scanner applies to the home root).
+        if path.hasPrefix(home + "/"), eligible(relative: String(path.dropFirst(home.count + 1))) {
+            candidate = path
+        } else {
+            // 2. Under a user-added root: only the part below the root is checked, so
+            //    ~/Library/CloudStorage/... is accepted for an included ~/OneDrive.
+            let roots = includedRoots(settings).sorted { $0.resolved.count > $1.resolved.count }
+            for root in roots {
+                for base in [root.resolved, root.path] where path.hasPrefix(base + "/") {
+                    let rest = String(path.dropFirst(base.count + 1))
+                    if eligible(relative: rest) {
+                        candidate = root.path + "/" + rest
+                    }
+                    break
+                }
+                if candidate != nil { break }
+            }
+        }
+        guard let mapped = candidate else { return nil }
+
+        if !settings.extraExcludedDirs.isEmpty {
+            let names = [mapped, path, (mapped as NSString).resolvingSymlinksInPath]
+            for ex in settings.extraExcludedDirs where !ex.isEmpty {
+                let expanded = (ex as NSString).expandingTildeInPath
+                for prefix in [expanded, (expanded as NSString).resolvingSymlinksInPath] {
+                    let dir = prefix.hasSuffix("/") ? prefix : prefix + "/"
+                    if names.contains(where: { $0.hasPrefix(dir) }) { return nil }
+                }
+            }
+        }
+        let ext = URL(fileURLWithPath: mapped).pathExtension.lowercased()
+        return allowedExts.contains(ext) ? mapped : nil
     }
 
     func stopWatching() {
@@ -60,10 +171,10 @@ actor IndexingCoordinator {
 
         var addedEligible = false
         for p in paths {
-            guard quickPathEligible(path: p, allowedExts: allowedExts, extraExcluded: settings.extraExcludedDirs) else {
+            guard let mapped = Self.indexPath(forEvent: p, homePath: homePath, settings: settings, allowedExts: allowedExts) else {
                 continue
             }
-            pendingChangedPaths.insert(p)
+            pendingChangedPaths.insert(mapped)
             addedEligible = true
         }
 
@@ -87,20 +198,6 @@ actor IndexingCoordinator {
         }
     }
 
-    private func quickPathEligible(path: String, allowedExts: Set<String>, extraExcluded: [String]) -> Bool {
-        let components = path.split(separator: "/")
-        for comp in components {
-            if comp.hasPrefix(".") { return false }
-            if Self.ignoredSegments.contains(String(comp)) { return false }
-        }
-        for ex in extraExcluded where !ex.isEmpty {
-            let trimmed = ex.hasSuffix("/") ? String(ex.dropLast()) : ex
-            if path == trimmed || path.hasPrefix(trimmed + "/") { return false }
-        }
-        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
-        return allowedExts.contains(ext)
-    }
-
     private func flushPendingChanges(settings: BbamaSettings) async {
         let batch = Array(pendingChangedPaths)
         pendingChangedPaths.removeAll()
@@ -110,11 +207,23 @@ actor IndexingCoordinator {
         let fm = FileManager.default
         var nativeQueue: [String] = []
         var kordocQueue: [String] = []
+        var placeholderQueue: [String] = []
         let nativeExts: Set<String> = ["md", "txt", "csv"]
 
+        let roots = Self.includedRoots(settings)
+        let allowed = Set(settings.allowedExtensions.map { $0.lowercased() })
         for path in batch {
+            // Scope or mount status may change during the debounce interval.
+            guard Self.indexPath(forEvent: path, homePath: homePath, settings: settings, allowedExts: allowed) == path else { continue }
             if !fm.fileExists(atPath: path) {
+                if roots.contains(where: { path.hasPrefix($0.path + "/") && !fm.isReadableFile(atPath: $0.path) }) {
+                    continue
+                }
                 _ = try? await core.deleteDocument(path: path)
+                continue
+            }
+            if Self.isDataless(path) {
+                placeholderQueue.append(path)
                 continue
             }
             let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
@@ -125,9 +234,9 @@ actor IndexingCoordinator {
             }
         }
 
-        if !nativeQueue.isEmpty || !kordocQueue.isEmpty {
-            onStatusChange?("변경된 문서 \(nativeQueue.count + kordocQueue.count)개 인덱싱 중…")
-            await processQueues(nativeFiles: nativeQueue, kordocFiles: kordocQueue, settings: settings)
+        if !nativeQueue.isEmpty || !kordocQueue.isEmpty || !placeholderQueue.isEmpty {
+            onStatusChange?("변경된 문서 \(nativeQueue.count + kordocQueue.count + placeholderQueue.count)개 인덱싱 중…")
+            await processQueues(nativeFiles: nativeQueue, kordocFiles: kordocQueue, placeholderFiles: placeholderQueue, settings: settings)
             onStatusChange?("유휴 상태")
             onStatsChanged?()
         }
@@ -146,7 +255,8 @@ actor IndexingCoordinator {
                 _ = try? await core.deleteDocument(path: deleted)
             }
 
-            let totalToParse = diff.native_files.count + diff.kordoc_files.count
+            let placeholders = diff.placeholder_files ?? []
+            let totalToParse = diff.native_files.count + diff.kordoc_files.count + placeholders.count
             if totalToParse == 0 {
                 onStatusChange?("유휴 상태")
                 onStatsChanged?()
@@ -154,29 +264,62 @@ actor IndexingCoordinator {
             }
 
             onStatusChange?("문서 \(totalToParse)개 파싱 중…")
-            await processQueues(nativeFiles: diff.native_files, kordocFiles: diff.kordoc_files, settings: settings)
+            await processQueues(nativeFiles: diff.native_files, kordocFiles: diff.kordoc_files, placeholderFiles: placeholders, settings: settings)
             onStatusChange?("유휴 상태")
             onStatsChanged?()
-            return "스캔 완료: 신규/변경 \(totalToParse)개, 삭제 \(diff.deleted_paths.count)개"
+            let cloudNote = placeholders.isEmpty ? "" : " (온라인 전용 \(placeholders.count)개는 파일명만)"
+            return "스캔 완료: 신규/변경 \(totalToParse)개\(cloudNote), 삭제 \(diff.deleted_paths.count)개"
         } catch {
             onStatusChange?("스캔 오류")
             return "스캔 실패: \(error.localizedDescription)"
         }
     }
 
-    private func processQueues(nativeFiles: [String], kordocFiles: [String], settings: BbamaSettings) async {
+    /// Indexes an online-only file by name/path only: no content is read, so nothing is downloaded.
+    private func indexPlaceholder(_ path: String) async {
+        let parsed = ParsedDocInputDTO(
+            path: path,
+            home_path: homePath,
+            title: nil,
+            toc: [],
+            has_tables: false,
+            preview: "",
+            sections: []
+        )
+        _ = try? await core.upsertParsedDocument(parsed)
+    }
+
+    private func processQueues(nativeFiles: [String], kordocFiles: [String], placeholderFiles: [String] = [], settings: BbamaSettings) async {
+        // 0. Cloud online-only files: name/path only (cheap, never downloads).
+        for path in placeholderFiles {
+            await indexPlaceholder(path)
+        }
+
         // 1. Prioritize kordoc office documents (hwp/hwpx/pdf/docx/xlsx/pptx) FIRST in mtime-descending order!
         if !kordocFiles.isEmpty {
             let runner = KordocRunner(
                 bunPath: SettingsStore.resolveBunPath(settings.bunPath) ?? "",
-                workerScriptPath: settings.kordocWorkerPath
+                workerScriptPath: settings.kordocWorkerPath,
+                ocrEnabled: ImageOCR.isEnabled(allowedExtensions: settings.allowedExtensions)
             )
 
             let chunkSize = 15
             var idx = 0
             while idx < kordocFiles.count {
                 let end = min(idx + chunkSize, kordocFiles.count)
-                let chunk = Array(kordocFiles[idx..<end])
+                // A file can be evicted to online-only between the scan and now: never hand it to kordoc.
+                var chunk: [String] = []
+                for path in kordocFiles[idx..<end] {
+                    if Self.isDataless(path) {
+                        await indexPlaceholder(path)
+                    } else {
+                        chunk.append(path)
+                    }
+                }
+                if chunk.isEmpty {
+                    idx = end
+                    continue
+                }
                 onStatusChange?("문서 파싱 중 (\(idx + 1)~\(end)/\(kordocFiles.count))…")
 
                 do {

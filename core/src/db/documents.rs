@@ -3,10 +3,10 @@ use std::path::Path;
 
 use crate::db::{Database, DbResult, format_unix_date, graph, now_unix};
 use crate::models::{
-    DocumentSummaryDto, EntityInput, ParseFailureInput, ParsedDocInput, PendingCardDoc,
+    DocumentSummaryDto, DocumentTextDto, DocumentTextSection, EntityInput, ParseFailureInput, ParsedDocInput, PendingCardDoc,
     SaveMemoryCardsRequest, UpsertResult,
 };
-use crate::scanner::walker::hash_file_blake3;
+use crate::scanner::walker::{hash_file_blake3, is_dataless_metadata, placeholder_fingerprint};
 use crate::search::hangul::normalize_hangul_nfc;
 
 impl Database {
@@ -20,7 +20,12 @@ impl Database {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs_f64())
             .unwrap_or_else(now_unix);
-        let content_hash = hash_file_blake3(path)?;
+        // Never read a cloud placeholder (that downloads it): use a metadata fingerprint instead.
+        let content_hash = if is_dataless_metadata(&meta) {
+            placeholder_fingerprint(path, meta.len(), mtime)
+        } else {
+            hash_file_blake3(path)?
+        };
 
         let filename = normalize_hangul_nfc(
             path.file_name()
@@ -99,8 +104,20 @@ impl Database {
 
         graph::link_folder_nodes(&tx, doc_id, &folder_path)?;
 
-        // Check if a cached memory card exists for this exact BLAKE3 content hash!
-        let card_reused = try_restore_card_from_hash_cache(&tx, doc_id, &content_hash, now)?;
+        // Clear stale summaries and graph links before rebuilding the index, even
+        // when the replacement has no cached card or is no longer eligible for AI.
+        let eligible: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ai_documents WHERE id = ?1)",
+            [doc_id],
+            |r| r.get(0),
+        )?;
+        if tx.execute(
+            "DELETE FROM memory_cards WHERE doc_id = ?1 AND (NOT ?2 OR content_hash != ?3)",
+            params![doc_id, eligible, content_hash],
+        )? > 0 || !eligible {
+            graph::replace_entity_nodes(&tx, doc_id, &[])?;
+        }
+        let card_reused = eligible && try_restore_card_from_hash_cache(&tx, doc_id, &content_hash, now)?;
 
         rebuild_fts_for_doc(&tx, doc_id)?;
         tx.commit()?;
@@ -144,7 +161,8 @@ impl Database {
             normalize_hangul_nfc(&relative_folder_path(path, Path::new(&input.home_path)));
         let now = now_unix();
 
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO documents (
                 path, filename, folder_path, ext, file_size, mtime, content_hash,
                 parse_status, parse_error, indexed_at
@@ -152,6 +170,7 @@ impl Database {
             ON CONFLICT(path) DO UPDATE SET
                 file_size = excluded.file_size,
                 mtime = excluded.mtime,
+                content_hash = '', title = NULL, toc_text = NULL, preview_text = NULL, has_tables = 0,
                 parse_status = 'failed',
                 parse_error = excluded.parse_error,
                 indexed_at = excluded.indexed_at",
@@ -166,7 +185,95 @@ impl Database {
                 now,
             ],
         )?;
+        let id: i64 = tx.query_row("SELECT id FROM documents WHERE path = ?1", [&input.path], |r| r.get(0))?;
+        tx.execute("DELETE FROM sections WHERE doc_id = ?1", [id])?;
+        tx.execute("DELETE FROM memory_cards WHERE doc_id = ?1", [id])?;
+        tx.execute("DELETE FROM graph_edges WHERE doc_id = ?1", [id])?;
+        rebuild_fts_for_doc(&tx, id)?;
+        tx.commit()?;
+        self.bump_catalog_version()?;
         Ok(())
+    }
+
+    /// Returns the stored (extracted) text of one document, capped at `max_chars` characters.
+    /// A missing id yields `found: false`; a document whose parse failed yields no sections.
+    pub fn get_document_text(&self, doc_id: i64, max_chars: usize) -> DbResult<DocumentTextDto> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, path, filename, folder_path, ext, mtime, COALESCE(toc_text, ''),
+                        parse_status, parse_error
+                 FROM documents WHERE id = ?1",
+                params![doc_id],
+                |r| {
+                    Ok(DocumentTextDto {
+                        found: true,
+                        doc_id: r.get(0)?,
+                        path: r.get(1)?,
+                        filename: r.get(2)?,
+                        folder_path: r.get(3)?,
+                        ext: r.get(4)?,
+                        mtime: r.get(5)?,
+                        toc_text: r.get(6)?,
+                        parse_status: r.get(7)?,
+                        parse_error: r.get(8)?,
+                        ..Default::default()
+                    })
+                },
+            )
+            .optional()?;
+
+        let Some(mut dto) = row else {
+            return Ok(DocumentTextDto {
+                found: false,
+                doc_id,
+                ..Default::default()
+            });
+        };
+        dto.mtime_date = format_unix_date(dto.mtime);
+        if dto.parse_status != "ok" {
+            // Sections may be left over from an earlier successful parse; do not show stale text.
+            return Ok(dto);
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT heading_path, content FROM sections WHERE doc_id = ?1 ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![doc_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+
+        let mut budget = max_chars;
+        for sec in rows {
+            let (heading, content) = sec?;
+            let heading_chars = heading.chars().count();
+            let content_chars = content.chars().count();
+            dto.total_chars += heading_chars + content_chars;
+            if dto.truncated {
+                continue;
+            }
+            if heading_chars + content_chars <= budget {
+                budget -= heading_chars + content_chars;
+                dto.returned_chars += heading_chars + content_chars;
+                dto.sections.push(DocumentTextSection { heading, content });
+                continue;
+            }
+            // Cut inside this section (heading first, then as much content as fits).
+            dto.truncated = true;
+            let heading_kept = truncate_chars(&heading, budget);
+            let heading_kept_chars = heading_kept.chars().count();
+            let content_kept = truncate_chars(&content, budget - heading_kept_chars);
+            let kept = heading_kept_chars + content_kept.chars().count();
+            if kept > 0 {
+                dto.returned_chars += kept;
+                dto.sections.push(DocumentTextSection {
+                    heading: heading_kept,
+                    content: content_kept,
+                });
+            }
+            budget = 0;
+        }
+        Ok(dto)
     }
 
     pub fn delete_document(&mut self, path: &str) -> DbResult<bool> {
@@ -191,20 +298,41 @@ impl Database {
         }
     }
 
-    pub fn get_pending_card_batch(&self, limit: i32) -> DbResult<Vec<PendingCardDoc>> {
+    /// Next documents that need a memory card, newest first.
+    /// Documents under `excluded_dirs` (folders the user never wants sent to AI) are skipped here,
+    /// inside the query loop, so they never fill a batch: otherwise a batch made only of excluded
+    /// documents would come back on every call and card generation could never get past them.
+    pub fn get_pending_card_batch(
+        &self,
+        limit: i32,
+        excluded_dirs: &[String],
+    ) -> DbResult<Vec<PendingCardDoc>> {
+        let mut excluded = crate::search::ai_privacy::Exclusions::new(excluded_dirs);
+        let limit = limit.max(1) as usize;
+        // No SQL LIMIT when filtering: rows are stepped lazily and we stop once `limit` are kept.
+        let sql_limit: i64 = if excluded.is_empty() { limit as i64 } else { -1 };
         let mut stmt = self.conn.prepare(
             "SELECT d.id, d.filename, d.folder_path, d.ext, d.mtime,
-                    COALESCE(d.toc_text, ''), COALESCE(d.preview_text, ''), d.content_hash
-             FROM documents d
+                    COALESCE(d.toc_text, ''), COALESCE(d.preview_text, ''), d.content_hash, d.path
+             FROM ai_documents d
              LEFT JOIN memory_cards mc ON mc.doc_id = d.id
              WHERE d.parse_status = 'ok'
                AND (mc.doc_id IS NULL OR mc.content_hash != d.content_hash)
              ORDER BY d.mtime DESC
              LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit.max(1)], |row| {
+        let mut rows = stmt.query(params![sql_limit])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            if out.len() >= limit {
+                break;
+            }
+            let path: String = row.get(8)?;
+            if excluded.excludes(&path) {
+                continue;
+            }
             let mtime: f64 = row.get(4)?;
-            Ok(PendingCardDoc {
+            out.push(PendingCardDoc {
                 doc_id: row.get(0)?,
                 filename: row.get(1)?,
                 folder_path: row.get(2)?,
@@ -213,11 +341,7 @@ impl Database {
                 toc_text: row.get(5)?,
                 preview_text: row.get(6)?,
                 content_hash: row.get(7)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
+            });
         }
         Ok(out)
     }
@@ -230,7 +354,7 @@ impl Database {
         for card in &req.cards {
             let hash: Option<String> = tx
                 .query_row(
-                    "SELECT content_hash FROM documents WHERE id = ?1",
+                    "SELECT content_hash FROM ai_documents WHERE id = ?1",
                     params![card.doc_id],
                     |row| row.get(0),
                 )
@@ -499,5 +623,48 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
         s.to_string()
     } else {
         s.chars().take(max_chars).collect()
+    }
+}
+
+#[cfg(test)]
+mod card_invalidation {
+    use super::*;
+    use crate::models::MemoryCardInput;
+
+    #[test]
+    fn locking_removes_card_and_rejects_late_responses() {
+        let dir = std::env::temp_dir().join(format!("bbama-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.md");
+        std::fs::write(&path, "prior body").unwrap();
+        let mut db = Database::open_in_memory().unwrap();
+        let mut input = crate::parser::markdown::parse_native_file(&path, &dir).unwrap();
+        let id = db.upsert_parsed_document(&input).unwrap().doc_id;
+        let req = SaveMemoryCardsRequest {
+            provider: "test".into(),
+            cards: vec![MemoryCardInput {
+                doc_id: id,
+                one_line_summary: "prior summary".into(),
+                colloquial_tags: vec!["prior tag".into()],
+                doc_type: String::new(),
+                period_hint: String::new(),
+                entities: vec![EntityInput { kind: "topic".into(), name: "prior entity".into() }],
+            }],
+        };
+        assert_eq!(db.save_memory_cards(&req).unwrap(), 1);
+        input.preview = "🔒 암호 걸린 파일 · 파일명으로만 검색".into();
+        input.sections.clear();
+        // Even an unchanged hash must not restore a cached summary.
+        assert!(!db.upsert_parsed_document(&input).unwrap().card_reused_from_hash);
+        assert_eq!(db.save_memory_cards(&req).unwrap(), 0);
+        for query in [
+            "SELECT count(*) FROM memory_cards",
+            "SELECT count(*) FROM graph_edges WHERE relation != 'in_folder'",
+            "SELECT count(*) FROM ai_documents",
+        ] {
+            assert_eq!(db.conn.query_row(query, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

@@ -99,9 +99,13 @@ final class AppState: ObservableObject {
     @Published var logs: [ActivityLogEntry] = []
     @Published var isBuildingCards: Bool = false
     @Published var isScanning: Bool = false
+    /// Set when the launcher hotkey could not be registered (e.g. another app owns the combination).
+    @Published var hotkeyRegistrationError: String? = nil
 
     var onRequestHideLauncher: (() -> Void)?
-    var onHotkeyChanged: ((HotkeyPreset) -> Void)?
+    var onHotkeyChanged: ((HotkeyShortcut) -> Void)?
+    /// Called with `true` while the settings window records a new shortcut, so the current one can be released.
+    var onHotkeyRecordingChanged: ((Bool) -> Void)?
 
     private static let log = Logger(subsystem: "com.sangyi.bbama", category: "indexing")
 
@@ -137,11 +141,11 @@ final class AppState: ObservableObject {
         }
 
         store.$settings
-            .map(\.hotkeyPreset)
+            .map(\.activeHotkey)
             .removeDuplicates()
             .dropFirst()
-            .sink { [weak self] preset in
-                self?.onHotkeyChanged?(preset)
+            .sink { [weak self] shortcut in
+                self?.onHotkeyChanged?(shortcut)
             }
             .store(in: &cancellables)
     }

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import Foundation
 
 @main
@@ -13,6 +14,19 @@ struct LauncherTests {
         let web = WebSearchMatcher.match(query: "g 한글 & #1", keywords: WebSearchKeyword.defaults)!
         precondition(URLComponents(url: web.url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "한글 & #1")
         precondition(WebSearchMatcher.match(query: "g", keywords: WebSearchKeyword.defaults) == nil)
+        let bad = Data(#"{"customHotkey":{"keyCode":70000,"carbonModifiers":256}}"#.utf8)
+        let settings = try JSONDecoder().decode(BbamaSettings.self, from: bad)
+        precondition(settings.customHotkey == nil)
+        var calls: [String] = []
+        let registration = HotkeyConflictCheck.register(releaseProbe: {
+            calls.append("release")
+            return noErr
+        }) { flags in
+            calls.append(flags == 0 ? "normal" : "probe")
+            return noErr
+        }
+        precondition(calls == ["probe", "release", "normal"])
+        precondition(registration.registered && !registration.exclusive)
         print("Launcher regressions passed")
     }
 }

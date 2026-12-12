@@ -129,7 +129,7 @@ pub fn collect_ai_candidates(
 ) -> DbResult<AiCandidatesResponse> {
     let catalog_version = db.catalog_version()?;
     let total_docs: i64 = db.conn.query_row(
-        "SELECT COUNT(*) FROM documents WHERE parse_status = 'ok'",
+        "SELECT COUNT(*) FROM ai_documents WHERE parse_status = 'ok'",
         [],
         |r| r.get(0),
     )?;
@@ -172,7 +172,7 @@ pub fn collect_ai_candidates(
 
     if is_full_catalog {
         let mut stmt = db.conn.prepare(
-            "SELECT id FROM documents WHERE parse_status = 'ok' ORDER BY id ASC",
+            "SELECT id FROM ai_documents WHERE parse_status = 'ok' ORDER BY id ASC",
         )?;
         let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
         for r in rows {
@@ -188,7 +188,7 @@ pub fn collect_ai_candidates(
         // Supplement with recently modified / opened documents up to max_candidates
         let cap = max_candidates.clamp(20, 120);
         let mut stmt = db.conn.prepare(
-            "SELECT id FROM documents WHERE parse_status = 'ok'
+            "SELECT id FROM ai_documents WHERE parse_status = 'ok'
              ORDER BY COALESCE(last_opened_at, mtime) DESC
              LIMIT ?1",
         )?;
@@ -207,11 +207,12 @@ pub fn collect_ai_candidates(
                 COALESCE(d.toc_text, ''), COALESCE(d.preview_text, ''),
                 COALESCE(mc.one_line_summary, ''), COALESCE(mc.colloquial_tags, ''),
                 COALESCE(mc.doc_type, ''), COALESCE(mc.period_hint, '')
-         FROM documents d
+         FROM ai_documents d
          LEFT JOIN memory_cards mc ON mc.doc_id = d.id
          WHERE d.id = ?1",
     )?;
 
+    let mut included = BTreeSet::new();
     for doc_id in &selected_ids {
         if let Ok(line) = detail_stmt.query_row(params![doc_id], |r| {
             let id: i64 = r.get(0)?;
@@ -247,6 +248,7 @@ pub fn collect_ai_candidates(
             }
             Ok(parts.join(" | "))
         }) {
+            included.insert(*doc_id);
             lines.push(line);
         }
     }
@@ -257,8 +259,8 @@ pub fn collect_ai_candidates(
         is_full_catalog,
         today_date,
         stable_catalog_text: lines.join("\n"),
-        fts_hint_doc_ids,
-        graph_hint_doc_ids,
+        fts_hint_doc_ids: fts_hint_doc_ids.into_iter().filter(|id| included.contains(id)).collect(),
+        graph_hint_doc_ids: graph_hint_doc_ids.into_iter().filter(|id| included.contains(id)).collect(),
         candidate_count: lines.len(),
     })
 }

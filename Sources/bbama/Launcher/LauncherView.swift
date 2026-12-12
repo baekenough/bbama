@@ -865,8 +865,18 @@ private struct LauncherRowView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
 
-            case .document(_, _, _, let folderPath, _, _, let summary, _, _):
+            case .document(_, _, _, let folderPath, _, _, let summary, let snippet, _):
                 HStack(spacing: 5) {
+                    if LockedFileDetector.isLockedPreview(snippet) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.orange)
+                        Text("암호 걸린 파일 · 파일명으로만 검색")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
                     Image(systemName: "folder")
                         .font(.system(size: 9.5))
                         .foregroundStyle(.tertiary)

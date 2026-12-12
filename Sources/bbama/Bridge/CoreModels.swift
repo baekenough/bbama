@@ -181,6 +181,7 @@ struct InstantSearchResponseDTO: Decodable, Sendable {
     let suggest_ai: Bool
     /// Shown doc id (as a JSON string key) -> other locations of the same file. Absent when none.
     let duplicates: [String: [DuplicateCopyDTO]]?
+    let duplicate_counts: [String: Int]?
     let elapsed_ms: Double
 }
 

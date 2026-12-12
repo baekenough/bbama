@@ -32,6 +32,8 @@ final class DuplicateCopiesStore: ObservableObject {
 
     @Published private(set) var copiesByDocId: [Int64: [DuplicateCopyDTO]] = [:]
 
+    @Published private var counts: [Int64: Int] = [:]
+
     private static let maxEntries = 400
 
     func absorb(_ response: InstantSearchResponseDTO) {
@@ -41,14 +43,22 @@ final class DuplicateCopiesStore: ObservableObject {
         }
         guard !shownIds.isEmpty else { return }
         var next = copiesByDocId
-        if next.count > Self.maxEntries { next.removeAll(keepingCapacity: true) }
+        var totals = counts
+        if next.count > Self.maxEntries {
+            next.removeAll(keepingCapacity: true)
+            totals.removeAll(keepingCapacity: true)
+        }
         let incoming = DuplicateCopies.parse(response.duplicates)
         for id in shownIds {
             // A shown row with no entry means "no other copies (now)": clear stale data for it.
             next[id] = incoming[id]
+            totals[id] = incoming[id].map { response.duplicate_counts?[String(id)] ?? $0.count }
         }
+        if totals != counts { counts = totals }
         if next != copiesByDocId { copiesByDocId = next }
     }
+
+    func count(for docId: Int64) -> Int { counts[docId] ?? 0 }
 
     func copies(for docId: Int64) -> [DuplicateCopyDTO] {
         copiesByDocId[docId] ?? []
@@ -71,12 +81,12 @@ enum DuplicateCopies {
     }
 
     /// Tooltip: one line per other location (folder breadcrumb / file name when it differs).
-    static func tooltip(shownFilename: String, copies: [DuplicateCopyDTO]) -> String {
-        var lines = ["같은 내용의 파일이 \(copies.count)곳 더 있어요 (⌥↩로 골라 열기)"]
+    static func tooltip(shownFilename: String, copies: [DuplicateCopyDTO], total: Int) -> String {
+        var lines = ["같은 내용의 파일이 \(total)곳 더 있어요 (⌥↩로 골라 열기)"]
         for c in copies.prefix(8) {
             lines.append("• " + locationLabel(c, shownFilename: shownFilename))
         }
-        if copies.count > 8 { lines.append("… 외 \(copies.count - 8)곳") }
+        if total > 8 { lines.append("… 외 \(total - 8)곳") }
         return lines.joined(separator: "\n")
     }
 

@@ -14,7 +14,7 @@ struct DuplicateCopiesBadge: View {
                 HStack(spacing: 3) {
                     Image(systemName: "square.on.square")
                         .font(.system(size: 9, weight: .semibold))
-                    Text(DuplicateCopies.badgeText(count: copies.count))
+                    Text(DuplicateCopies.badgeText(count: store.count(for: docId)))
                         .font(.system(size: 10, weight: .medium))
                     if isSelected {
                         Text("⌥↩")
@@ -27,7 +27,7 @@ struct DuplicateCopiesBadge: View {
                 .padding(.vertical, 2)
                 .background(Color.primary.opacity(0.06))
                 .clipShape(Capsule())
-                .help(DuplicateCopies.tooltip(shownFilename: filename, copies: copies))
+                .help(DuplicateCopies.tooltip(shownFilename: filename, copies: copies, total: store.count(for: docId)))
             }
         }
     }

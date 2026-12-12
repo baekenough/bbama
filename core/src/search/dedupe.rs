@@ -44,6 +44,9 @@ pub struct CollapsedInstantResponse {
     /// shown doc id -> other copies (newest first). Omitted when nothing was collapsed.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub duplicates: BTreeMap<i64, Vec<DuplicateCopy>>,
+    /// Includes copies beyond the menu limit.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub duplicate_counts: BTreeMap<i64, usize>,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +74,7 @@ pub fn instant_search_collapsed(
 ) -> DbResult<CollapsedInstantResponse> {
     let mut first = instant::instant_search(db, req)?;
     if !collapse {
-        return Ok(CollapsedInstantResponse { inner: first, duplicates: BTreeMap::new() });
+        return Ok(CollapsedInstantResponse { inner: first, duplicates: BTreeMap::new(), duplicate_counts: BTreeMap::new() });
     }
 
     let limit = req.limit.clamp(1, 30);
@@ -127,11 +130,12 @@ pub fn instant_search_collapsed(
         .into_iter()
         .filter_map(|id| final_hashes.get(&id).map(|h| (id, h.clone())))
         .collect();
-    let duplicates = other_copies(db, &shown_hashes)?;
+    let mut duplicate_counts = BTreeMap::new();
+    let duplicates = other_copies(db, &shown_hashes, &mut duplicate_counts)?;
 
     // Keep every other response field (suggest_ai, elapsed_ms, …) from the upstream call.
     first.items = items;
-    Ok(CollapsedInstantResponse { inner: first, duplicates })
+    Ok(CollapsedInstantResponse { inner: first, duplicates, duplicate_counts })
 }
 
 fn doc_ids(items: &[InstantItem]) -> Vec<i64> {
@@ -204,7 +208,11 @@ pub fn collapse_items(items: Vec<InstantItem>, hashes: &HashMap<i64, String>) ->
 }
 
 /// For each shown (doc id, hash), every other indexed document with the same content (newest first).
-fn other_copies(db: &Database, shown: &[(i64, String)]) -> DbResult<BTreeMap<i64, Vec<DuplicateCopy>>> {
+fn other_copies(
+    db: &Database,
+    shown: &[(i64, String)],
+    counts: &mut BTreeMap<i64, usize>,
+) -> DbResult<BTreeMap<i64, Vec<DuplicateCopy>>> {
     let mut out = BTreeMap::new();
     if shown.is_empty() {
         return Ok(out);
@@ -217,7 +225,7 @@ fn other_copies(db: &Database, shown: &[(i64, String)]) -> DbResult<BTreeMap<i64
     let sql = format!(
         "SELECT id, path, filename, folder_path, mtime, content_hash
          FROM documents
-         WHERE file_size > 0 AND content_hash IN ({placeholders})
+         WHERE parse_status = 'ok' AND file_size > 0 AND content_hash IN ({placeholders})
          ORDER BY mtime DESC, id DESC"
     );
     let mut stmt = db.conn.prepare(&sql)?;
@@ -233,18 +241,17 @@ fn other_copies(db: &Database, shown: &[(i64, String)]) -> DbResult<BTreeMap<i64
             r.get::<_, String>(5)?,
         ))
     })?;
-    let mut by_hash: HashMap<String, Vec<DuplicateCopy>> = HashMap::new();
+    // Each hash has a single representative after collapse. Count all matching rows
+    // but retain only the newest locations for the menu.
+    let representatives: HashMap<&str, i64> = shown.iter().map(|(id, h)| (h.as_str(), *id)).collect();
     for row in rows {
         let (copy, hash) = row?;
-        by_hash.entry(hash).or_default().push(copy);
-    }
-    for (shown_id, hash) in shown {
-        let others: Vec<DuplicateCopy> = by_hash
-            .get(hash)
-            .map(|v| v.iter().filter(|c| c.doc_id != *shown_id).take(MAX_COPIES_LISTED).cloned().collect())
-            .unwrap_or_default();
-        if !others.is_empty() {
-            out.insert(*shown_id, others);
+        let Some(&id) = representatives.get(hash.as_str()) else { continue };
+        if copy.doc_id == id { continue; }
+        let count = counts.entry(id).or_default();
+        *count += 1;
+        if *count <= MAX_COPIES_LISTED {
+            out.entry(id).or_insert_with(Vec::new).push(copy);
         }
     }
     Ok(out)
@@ -294,6 +301,20 @@ mod tests {
     }
 
     const QUOTE: &str = "# 견적서 양식\n\n## 품목\n의자 2개 테이블 1개 견적 내용\n";
+
+    #[test]
+    fn counts_past_menu_limit_and_respects_hidden_folders_on_refill() {
+        let paths: Vec<_> = (0..24).map(|i| format!("ledger-{i}/ledger.md")).collect();
+        let files: Vec<_> = paths.iter().map(|path| (path.as_str(), QUOTE)).collect();
+        let (f, _) = fixture("many", &files);
+        let mut query = req("ledger", 12);
+        query.include_folders = false;
+        let res = instant_search_collapsed(&f.db, &query, true).unwrap();
+        assert_eq!(res.inner.items.len(), 1);
+        let id = shown_ids(&res)[0];
+        assert_eq!(res.duplicates[&id].len(), MAX_COPIES_LISTED);
+        assert_eq!(res.duplicate_counts[&id], 23);
+    }
 
     #[test]
     fn identical_copies_collapse_into_one_row_with_other_locations() {
@@ -425,16 +446,17 @@ mod tests {
 
         let inner: InstantSearchResponse =
             serde_json::from_value(serde_json::json!({ "items": [], "suggest_ai": false, "elapsed_ms": 1.0 })).unwrap();
-        let empty = CollapsedInstantResponse { inner, duplicates: BTreeMap::new() };
+        let empty = CollapsedInstantResponse { inner, duplicates: BTreeMap::new(), duplicate_counts: BTreeMap::new() };
         let v = serde_json::to_value(&empty).unwrap();
         assert!(v.get("items").is_some() && v.get("suggest_ai").is_some() && v.get("elapsed_ms").is_some());
         assert!(v.get("duplicates").is_none(), "omitted when nothing collapsed");
 
         let mut dup = BTreeMap::new();
         dup.insert(7, vec![DuplicateCopy { doc_id: 9, path: "/p".into(), filename: "f".into(), folder_path: "d".into(), mtime: 2.0 }]);
-        let full = CollapsedInstantResponse { inner: empty.inner.clone(), duplicates: dup };
+        let full = CollapsedInstantResponse { inner: empty.inner.clone(), duplicates: dup, duplicate_counts: BTreeMap::from([(7, 1)]) };
         let v = serde_json::to_value(&full).unwrap();
         assert_eq!(v["duplicates"]["7"][0]["doc_id"], 9);
+        assert_eq!(v["duplicate_counts"]["7"], 1);
     }
 
     #[test]

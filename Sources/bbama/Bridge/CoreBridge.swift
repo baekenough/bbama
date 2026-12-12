@@ -120,11 +120,13 @@ final class CoreBridge: @unchecked Sendable {
     }
 
     func instantSearch(_ req: InstantSearchRequestDTO) async throws -> InstantSearchResponseDTO {
-        try await Task.detached(priority: .high) { [self] in
+        let res = try await Task.detached(priority: .high) { [self] in
             let json = try self.encodeJSON(req)
             let ptr = json.withCString { bbama_instant_search(self.handle, $0) }
             return try self.decodeCString(ptr, as: TolerantInstantSearchResponse.self).response
         }.value
+        await DuplicateCopiesStore.shared.absorb(res)
+        return res
     }
 
     func lookupAICache(query: String, provider: String, model: String) async throws -> AiCacheLookupResponseDTO {

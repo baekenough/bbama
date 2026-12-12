@@ -625,6 +625,7 @@ private struct LauncherRowView: View {
                 secondaryLine
             }
             Spacer(minLength: 8)
+            DuplicateCopiesBadge(row: row, isSelected: isSelected)
             trailingBadge
         }
         .padding(.horizontal, 12)
@@ -991,6 +992,11 @@ private struct ShortcutMonitorView: NSViewRepresentable {
                 default:
                     break
                 }
+            }
+            // ⌥↩ on a row with identical copies -> pick which location to open
+            if flags == [.option], event.keyCode == 36 || event.keyCode == 76,
+               state.showDuplicateCopiesMenu() {
+                return nil
             }
             return event
         }

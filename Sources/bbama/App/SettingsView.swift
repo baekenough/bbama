@@ -76,6 +76,8 @@ struct SettingsView: View {
             // Opt-in currency conversion (uses the network only while it is on).
             CurrencySettingsSection(settingsStore: settingsStore)
 
+            DuplicateCollapseSettingsSection(settings: $settingsStore.settings)
+
             Section("시작 옵션") {
                 Toggle("로그인 시 bbama 자동 실행", isOn: $ui.launchAtLogin)
                     .onChange(of: ui.launchAtLogin) { _, enabled in

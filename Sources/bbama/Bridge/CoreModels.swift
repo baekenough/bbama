@@ -88,6 +88,8 @@ struct AppEntryInputDTO: Codable, Sendable {
 struct InstantSearchRequestDTO: Codable, Sendable {
     let query: String
     let apps: [AppEntryInputDTO]
+    /// Collapse byte-identical copies into one row (other locations come back in `duplicates`).
+    var collapse_duplicates: Bool = DuplicateCollapsePreference.isEnabled
     let limit: Int
     /// Also return matching folders (`kind: "folder"`); follows Settings › 폴더도 검색 결과에 보여주기.
     var include_folders: Bool = FolderSearchPreference.isEnabled
@@ -177,6 +179,9 @@ enum InstantItemDTO: Decodable, Sendable, Identifiable {
 struct InstantSearchResponseDTO: Decodable, Sendable {
     let items: [InstantItemDTO]
     let suggest_ai: Bool
+    /// Shown doc id (as a JSON string key) -> other locations of the same file. Absent when none.
+    let duplicates: [String: [DuplicateCopyDTO]]?
+    let duplicate_counts: [String: Int]?
     let elapsed_ms: Double
 }
 

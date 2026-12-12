@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
+import { slimXlsxBuffer } from "./xlsx.mjs";
 import * as kordoc from "kordoc";
+import { readFile } from "node:fs/promises";
 
 const parseFn = kordoc.parse ?? kordoc.default?.parse ?? kordoc.parseDocument;
 if (typeof parseFn !== "function") {
@@ -96,6 +98,18 @@ function extractMarkdown(result) {
   return "";
 }
 
+async function parseInput(filePath) {
+  if (/\.xlsx$/i.test(filePath)) {
+    try {
+      const slim = slimXlsxBuffer(await readFile(filePath));
+      if (slim) return slim.buffer;
+    } catch {
+      // Fall back to letting kordoc read the file itself.
+    }
+  }
+  return filePath;
+}
+
 // Exit if the parent app dies (crash/force-quit): we get reparented (ppid changes, typically to 1).
 const initialPpid = process.ppid;
 setInterval(() => {
@@ -113,7 +127,7 @@ async function main() {
 
   for (const filePath of files) {
     try {
-      const result = await parseFn(filePath);
+      const result = await parseFn(await parseInput(filePath));
       if (result && result.success === false) {
         process.stdout.write(
           JSON.stringify({

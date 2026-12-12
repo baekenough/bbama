@@ -40,6 +40,15 @@ pub fn instant_search(
 
     let mut items: Vec<(f64, InstantItem)> = Vec::new();
 
+    // 0. Korean money helpers (부가세 split/gross-up, 한글 금액, 1억2천-style units) as calculator rows.
+    //    Like the calculator, hidden while an extension filter is present (documents only).
+    if exts.is_empty() {
+        for (idx, (expression, result)) in crate::search::money::evaluate(query).into_iter().enumerate() {
+            let score = 2000.0 - idx as f64 * 0.01;
+            items.push((score, InstantItem::Calculator { expression, result, score }));
+        }
+    }
+
     // 1. Calculator (documents only when an extension filter is present)
     let calc = if exts.is_empty() {
         calculator::evaluate_expression(query)

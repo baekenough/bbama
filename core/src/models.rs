@@ -159,10 +159,19 @@ pub struct AppEntryInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstantSearchRequest {
     pub query: String,
+    /// Local UTC offset in seconds for calendar date filters (`오늘`, `이번달`). Absent = UTC.
+    #[serde(default)]
+    pub utc_offset_secs: Option<i64>,
     #[serde(default)]
     pub apps: Vec<AppEntryInput>,
     #[serde(default = "default_instant_limit")]
     pub limit: usize,
+    #[serde(default = "default_include_folders")]
+    pub include_folders: bool,
+}
+
+fn default_include_folders() -> bool {
+    true
 }
 
 fn default_instant_limit() -> usize {
@@ -184,6 +193,18 @@ pub enum InstantItem {
         bundle_id: String,
         score: f64,
     },
+    /// A folder that holds indexed documents (directly or in subfolders).
+    Folder {
+        /// Absolute path on disk (as stored by the scanner, so it opens as-is).
+        path: String,
+        /// Folder name, Hangul NFC-normalized.
+        name: String,
+        /// Parent folder relative to the home folder (`~` for the home folder itself).
+        parent_path: String,
+        /// Number of indexed documents inside, including subfolders.
+        doc_count: i64,
+        score: f64,
+    },
     Document {
         doc_id: i64,
         path: String,
@@ -200,6 +221,9 @@ pub enum InstantItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstantSearchResponse {
     pub items: Vec<InstantItem>,
+    /// Active launcher filters (type / date / folder), omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<crate::search::filters::FilterChip>,
     pub suggest_ai: bool,
     pub elapsed_ms: f64,
 }
@@ -273,4 +297,37 @@ pub struct FailedDocumentDto {
     pub folder_path: String,
     pub error: String,
     pub indexed_at: f64,
+}
+
+/// One extracted section of a document, for the in-launcher text preview.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DocumentTextSection {
+    pub heading: String,
+    pub content: String,
+}
+
+/// Stored text of one indexed document (used by the ⌘Y text preview for formats
+/// Quick Look cannot render, such as HWP/HWPX).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DocumentTextDto {
+    /// False when no document with the requested id is in the index.
+    pub found: bool,
+    pub doc_id: i64,
+    pub path: String,
+    pub filename: String,
+    pub folder_path: String,
+    pub ext: String,
+    pub mtime: f64,
+    pub mtime_date: String,
+    pub toc_text: String,
+    /// "ok" or "failed".
+    pub parse_status: String,
+    pub parse_error: Option<String>,
+    pub sections: Vec<DocumentTextSection>,
+    /// Characters returned in `sections` (headings + contents).
+    pub returned_chars: usize,
+    /// Characters stored for the whole document.
+    pub total_chars: usize,
+    /// True when `sections` was cut at `max_chars`.
+    pub truncated: bool,
 }

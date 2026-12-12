@@ -6,26 +6,49 @@ import os
 enum LauncherRow: Identifiable {
     case aiTrigger(query: String, providerLabel: String)
     case aiDocument(RankedAIDocument)
+    case clipboard(ClipboardEntry)
     case instant(InstantItemDTO)
+    case webSearch(WebSearchMatch)
 
     var id: String {
         switch self {
         case .aiTrigger: return "ai-trigger"
+        case .webSearch(let match): return "web-search-\(match.keyword)"
         case .aiDocument(let doc): return doc.id
         case .instant(let item): return item.id
+        case .clipboard(let entry): return "clipboard-\(entry.id.uuidString)"
         }
     }
 
     var filePath: String? {
         switch self {
-        case .aiTrigger: return nil
+        case .aiTrigger, .webSearch: return nil
         case .aiDocument(let doc): return doc.path
         case .instant(let item):
             switch item {
             case .calculator: return nil
             case .app(_, _, let path, _, _): return path
+            case .folder(let path, _, _, _, _): return path
             case .document(_, let path, _, _, _, _, _, _, _): return path
             }
+        case .clipboard: return nil
+        }
+    }
+
+    /// Lower-cased extension for document rows (nil for apps, calculator and the AI trigger).
+    var documentExt: String? {
+        switch self {
+        case .aiDocument(let doc): return doc.ext.lowercased()
+        case .instant(.document(_, _, _, _, let ext, _, _, _, _)): return ext.lowercased()
+        default: return nil
+        }
+    }
+
+    var documentFilename: String? {
+        switch self {
+        case .aiDocument(let doc): return doc.filename
+        case .instant(.document(_, _, let filename, _, _, _, _, _, _)): return filename
+        default: return nil
         }
     }
 
@@ -49,6 +72,7 @@ struct ActivityLogEntry: Identifiable {
 final class AppState: ObservableObject {
     let settingsStore: SettingsStore
     let appScanner: AppBundleScanner
+    let clipboardHistory: ClipboardMonitor
     let core: CoreBridge?
     let indexer: IndexingCoordinator?
     let cardBuilder: MemoryCardBuilder?
@@ -57,12 +81,20 @@ final class AppState: ObservableObject {
     // Launcher UI State
     @Published var query: String = ""
     @Published var focusNonce: Int = 0
-    @Published var rows: [LauncherRow] = []
-    @Published var selectedIndex: Int = 0
+    @Published var rows: [LauncherRow] = [] {
+        didSet { reconcileTextPreview() }
+    }
+    @Published var selectedIndex: Int = 0 {
+        didSet { reconcileTextPreview() }
+    }
+    /// Date / folder filter tokens recognized in the current query (`최근7일`, `폴더:위탁`), shown as chips.
+    @Published var activeSearchFilters: [SearchFilterChipDTO] = []
     @Published var isAISearching: Bool = false
     @Published var aiStatusText: String? = nil
     @Published var aiErrorText: String? = nil
     @Published var instantElapsedMs: Double = 0
+    /// In-launcher text preview (HWP/HWPX, or any indexed document with ⇧⌘Y). nil = results list.
+    @Published var textPreview: TextPreviewSession? = nil
 
     // Menu Bar & Diagnostics State
     @Published var stats: CoreStatsDTO = .empty
@@ -71,9 +103,13 @@ final class AppState: ObservableObject {
     @Published var logs: [ActivityLogEntry] = []
     @Published var isBuildingCards: Bool = false
     @Published var isScanning: Bool = false
+    /// Set when the launcher hotkey could not be registered (e.g. another app owns the combination).
+    @Published var hotkeyRegistrationError: String? = nil
 
     var onRequestHideLauncher: (() -> Void)?
-    var onHotkeyChanged: ((HotkeyPreset) -> Void)?
+    var onHotkeyChanged: ((HotkeyShortcut) -> Void)?
+    /// Called with `true` while the settings window records a new shortcut, so the current one can be released.
+    var onHotkeyRecordingChanged: ((Bool) -> Void)?
 
     private static let log = Logger(subsystem: "com.sangyi.bbama", category: "indexing")
 
@@ -90,6 +126,7 @@ final class AppState: ObservableObject {
         let store = SettingsStore()
         self.settingsStore = store
         self.appScanner = AppBundleScanner()
+        self.clipboardHistory = ClipboardMonitor()
 
         do {
             let bridge = try CoreBridge(dbPath: SettingsStore.dbPath)
@@ -107,13 +144,14 @@ final class AppState: ObservableObject {
             self.indexerStatus = "DB 오류"
             addLog("코어 초기화 실패: \(error.localizedDescription)", isError: true)
         }
+        clipboardHistory.bind(to: store)
 
         store.$settings
-            .map(\.hotkeyPreset)
+            .map(\.activeHotkey)
             .removeDuplicates()
             .dropFirst()
-            .sink { [weak self] preset in
-                self?.onHotkeyChanged?(preset)
+            .sink { [weak self] shortcut in
+                self?.onHotkeyChanged?(shortcut)
             }
             .store(in: &cancellables)
     }
@@ -219,6 +257,7 @@ final class AppState: ObservableObject {
     }
 
     func onLauncherOpened() {
+        closeTextPreview()
         appScanner.refresh()
         query = ""
         focusNonce += 1
@@ -235,6 +274,12 @@ final class AppState: ObservableObject {
     }
 
     func onQueryChanged(_ newQuery: String) {
+        // The result list is about to change; a preview of the old selection would be misleading.
+        if let preview = textPreview,
+           preview.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            != newQuery.trimmingCharacters(in: .whitespacesAndNewlines) {
+            closeTextPreview()
+        }
         if query != newQuery {
             query = newQuery
         }
@@ -267,6 +312,7 @@ final class AppState: ObservableObject {
             guard !Task.isCancelled, currentTrimmed == targetTrimmed else { return }
             self.instantElapsedMs = res.elapsed_ms
             self.lastInstantItems = res.items
+            self.activeSearchFilters = res.filters ?? []
             rebuildRows(for: currentTrimmed, instantItems: res.items, suggestAI: res.suggest_ai)
         } catch {
             addLog("즉시 검색 오류: \(error.localizedDescription)", isError: true)
@@ -274,10 +320,24 @@ final class AppState: ObservableObject {
     }
 
     private func rebuildRows(for trimmed: String, instantItems: [InstantItemDTO], suggestAI: Bool) {
-        var nextRows: [LauncherRow] = []
+        // "cb" / "클립" (+ search text) shows only the clipboard history while it is turned on.
+        if clipboardHistory.isEnabled, let clipQuery = ClipboardSearch.parse(trimmed) {
+            self.rows = clipboardHistory.search(clipQuery).map { .clipboard($0) }
+            if selectedIndex >= rows.count { selectedIndex = 0 }
+            return
+        }
 
-        if !lastAIRankedDocs.isEmpty && trimmed == lastAIQuery {
+        var nextRows: [LauncherRow] = []
+        let showAIDocs = !lastAIRankedDocs.isEmpty && trimmed == lastAIQuery
+
+        if showAIDocs {
             nextRows.append(contentsOf: lastAIRankedDocs.map { .aiDocument($0) })
+        }
+
+        // "<keyword> <text>" (e.g. "n 견적서") offers a web search as the first row;
+        // after an explicit AI search it goes below the AI results so Enter still opens the top AI match.
+        if let webMatch = WebSearchMatcher.match(query: trimmed, keywords: settingsStore.settings.webSearchKeywords) {
+            nextRows.append(.webSearch(webMatch))
         }
 
         let aiDocIds = Set(lastAIRankedDocs.map(\.docId))
@@ -304,16 +364,27 @@ final class AppState: ObservableObject {
         } else {
             nextRows.append(contentsOf: instantRows)
         }
+        nextRows = withCurrencyRows(nextRows, for: trimmed)
 
-        self.rows = nextRows
-        if selectedIndex >= nextRows.count {
-            selectedIndex = 0
+        // Entering a web keyword selects the browser action. Subsequent local
+        // results must not undo an explicit selection within that search.
+        var nextIndex = nextRows.indices.contains(selectedIndex) ? selectedIndex : 0
+        if case .webSearch? = nextRows.first {
+            if rows.first?.id != nextRows.first?.id {
+                nextIndex = 0
+            } else if rows.indices.contains(selectedIndex) {
+                let selectedID = rows[selectedIndex].id
+                nextIndex = nextRows.firstIndex { $0.id == selectedID } ?? 0
+            }
         }
+        self.rows = nextRows
+        selectedIndex = nextIndex
     }
 
     func triggerAISearch(bypassCache: Bool = false) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let orch = searchOrchestrator else { return }
+        if clipboardHistory.isEnabled && ClipboardSearch.parse(trimmed) != nil { return }
 
         cancelAISearch()
         inFlightAIQuery = trimmed
@@ -395,8 +466,27 @@ final class AppState: ObservableObject {
         case .aiTrigger:
             triggerAISearch(bypassCache: false)
 
+        case .clipboard(let entry):
+            // ↩ pastes into the previous app; ⌘↩ only copies.
+            let outcome = clipboardHistory.restore(entry, paste: !revealInFinder) { onRequestHideLauncher?() }
+            switch outcome {
+            case .pasteRequested: addLog("클립보드 기록 붙여넣기 요청")
+            case .unavailable: addLog("기록이 만료되었거나 복사할 수 없습니다")
+            case .copied: addLog("클립보드 기록 복사됨")
+            case .copiedNeedsAccessibility:
+                addLog("클립보드 기록을 복사했습니다. 자동 붙여넣기는 손쉬운 사용 권한이 필요합니다 (⌘V로 붙여넣기).")
+            }
+
         case .aiDocument(let doc):
             openFile(path: doc.path, docId: doc.docId, revealInFinder: revealInFinder)
+
+        case .webSearch(let match):
+            if NSWorkspace.shared.open(match.url) {
+                addLog("웹 검색: \(match.name) '\(match.text)'")
+                onRequestHideLauncher?()
+            } else {
+                aiErrorText = "\(match.name) 검색 주소를 열지 못했습니다"
+            }
 
         case .instant(let item):
             switch item {
@@ -416,15 +506,110 @@ final class AppState: ObservableObject {
                 }
                 onRequestHideLauncher?()
 
+            case .folder(let path, _, _, _, _):
+                // ↩ opens the folder in Finder, ⌘↩ shows it selected in its parent folder.
+                let url = URL(fileURLWithPath: path, isDirectory: true)
+                if revealInFinder {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } else if !NSWorkspace.shared.open(url) {
+                    aiStatusText = "폴더를 열 수 없습니다 (옮겨졌거나 지워졌을 수 있음)"
+                    return
+                }
+                onRequestHideLauncher?()
+
             case .document(let docId, let path, _, _, _, _, _, _, _):
                 openFile(path: path, docId: docId, revealInFinder: revealInFinder)
             }
         }
     }
 
-    func quickLookSelected() {
-        guard rows.indices.contains(selectedIndex), let path = rows[selectedIndex].filePath else { return }
-        QuickLookController.shared.togglePreview(for: path)
+    /// ⌘Y: Quick Look for formats macOS can render, bbama's stored-text preview for HWP/HWPX
+    /// (and for indexed files that no longer exist on disk). ⇧⌘Y (`forceText`) uses the text
+    /// preview for any indexed document. Pressing it again closes the preview.
+    func quickLookSelected(forceText: Bool = false) {
+        guard rows.indices.contains(selectedIndex) else { return }
+        let row = rows[selectedIndex]
+        let route = previewRoute(for: row, forceText: forceText)
+
+        if let current = textPreview {
+            closeTextPreview()
+            if case .text(let docId) = route, docId == current.docId { return } // toggle off
+        }
+
+        switch route {
+        case .text:
+            QuickLookController.shared.closeIfVisible()
+            openTextPreview(for: row, forced: forceText)
+        case .quickLook(let path):
+            QuickLookController.shared.togglePreview(for: path)
+        case .none:
+            break
+        }
+    }
+
+    func closeTextPreview() {
+        textPreviewLoad?.cancel()
+        textPreviewLoad = nil
+        textPreview = nil
+    }
+
+    private var textPreviewLoad: Task<Void, Never>?
+
+    private func previewRoute(for row: LauncherRow, forceText: Bool) -> PreviewRoute {
+        let path = row.filePath
+        return TextPreviewPolicy.route(
+            path: path,
+            ext: row.documentExt,
+            docId: row.documentId,
+            fileExists: path.map { FileManager.default.fileExists(atPath: $0) } ?? false,
+            forceText: forceText
+        )
+    }
+
+    /// Arrow keys while the preview is open: show the newly selected document, or go back to the list.
+    private func reconcileTextPreview() {
+        guard let preview = textPreview else { return }
+        guard rows.indices.contains(selectedIndex) else {
+            closeTextPreview()
+            return
+        }
+        let row = rows[selectedIndex]
+        guard row.documentId != preview.docId || row.filePath != preview.path else { return }
+        if case .text = previewRoute(for: row, forceText: preview.forced) {
+            openTextPreview(for: row, forced: preview.forced)
+        } else {
+            closeTextPreview()
+        }
+    }
+
+    private func openTextPreview(for row: LauncherRow, forced: Bool) {
+        guard let docId = row.documentId, let path = row.filePath else { return }
+        textPreviewLoad?.cancel()
+        let session = TextPreviewSession(
+            docId: docId,
+            path: path,
+            filenameHint: row.documentFilename ?? (path as NSString).lastPathComponent,
+            query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+            forced: forced
+        )
+        textPreview = session
+        guard let core else {
+            textPreview?.phase = .failed("인덱스 DB를 열지 못해 미리보기를 표시할 수 없습니다.")
+            return
+        }
+        let sessionId = session.id
+        textPreviewLoad = Task { [weak self] in
+            let phase: TextPreviewSession.Phase
+            do {
+                let doc = try await core.getDocumentText(docId: docId)
+                // Table cleanup and composition can take a few ms on long documents: keep it off the main actor.
+                phase = .loaded(await Task.detached(priority: .userInitiated) { LoadedTextPreview(doc: doc) }.value)
+            } catch {
+                phase = .failed("본문을 불러오지 못했습니다: \(error.localizedDescription)")
+            }
+            guard !Task.isCancelled, let self, self.textPreview?.id == sessionId else { return }
+            self.textPreview?.phase = phase
+        }
     }
 
     func copySelectedPath() {

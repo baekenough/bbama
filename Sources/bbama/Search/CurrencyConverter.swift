@@ -1,3 +1,4 @@
+import CBbamaCore
 import Foundation
 
 // Launcher currency conversion ("100 eur", "$250", "1000엔", "5만원 usd") using Hana Bank's published
@@ -116,35 +117,27 @@ enum CurrencyQueryParser {
             let c = chars[i]
             if c.isWhitespace { i += 1; continue }
             if c.isASCII && c.isNumber {
-                var total: Double = 0
-                var progressed = false
-                // number (with Korean unit suffixes): 1억2천만, 5만, 3천, 1,234.56
-                while i < chars.count, chars[i].isASCII, chars[i].isNumber {
-                    var j = i
-                    var digits = ""
-                    while j < chars.count, (chars[j].isASCII && chars[j].isNumber) || chars[j] == "," || chars[j] == "." {
-                        if chars[j] != "," { digits.append(chars[j]) }
-                        j += 1
+                let start = i
+                var hasUnits = false
+                while i < chars.count {
+                    let digit = chars[i].isASCII && chars[i].isNumber
+                    if "조억만천백십".contains(chars[i]) {
+                        hasUnits = true
+                    } else if !digit && chars[i] != "," && chars[i] != "." {
+                        break
                     }
-                    guard let v = Double(digits) else { return [] }
-                    i = j
-                    var mult: Double = 1
-                    if i < chars.count {
-                        switch chars[i] {
-                        case "억": mult = 100_000_000
-                        case "만": mult = 10_000
-                        case "천":
-                            mult = 1000
-                            if i + 1 < chars.count, chars[i + 1] == "만" { mult = 10_000_000; i += 1 }
-                        default: break
-                        }
-                        if mult != 1 { i += 1 }
-                    }
-                    total += v * mult
-                    progressed = true
-                    if mult == 1 { break }
+                    i += 1
                 }
-                if progressed { out.append(.number(total)) }
+                let raw = String(chars[start..<i])
+                if hasUnits {
+                    // Use the calculator's grouping rules, including the implicit 만 in 1억2천.
+                    let amount = raw.withCString { bbama_parse_amount($0) }
+                    guard amount > 0 else { return [] }
+                    out.append(.number(Double(amount)))
+                } else {
+                    guard let amount = Double(raw.filter { $0 != "," }), amount.isFinite else { return [] }
+                    out.append(.number(amount))
+                }
                 continue
             }
             if "$€£¥￥₩￦".contains(c) {

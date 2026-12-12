@@ -465,11 +465,9 @@ fn span(q: &str, today: Date) -> Option<Vec<DateRow>> {
         return None;
     }
     let a = resolve(a, today, false)?;
-    let mut b = resolve(b, today, false)?;
-    // `12/20~1/5` without years crosses into next year.
-    if b < a && a.y == today.y && b.y == today.y {
-        b = Date::new(b.y + 1, b.m, b.d)?;
-    }
+    // Only infer the end year when the user omitted it. Use the start as the
+    // reference so a range in another year can also cross New Year.
+    let b = resolve(b, a, true)?;
     let n = b.days() - a.days();
     let mut expr = format!(
         "{} → {} · 양끝 포함 {}일 · 영업일 {}일",
@@ -684,6 +682,8 @@ mod tests {
 
     #[test]
     fn spans() {
+        assert_eq!(res("2026-12-20~2026-12-10"), vec!["10일"]);
+        assert_eq!(res("2027-12-20~1/5"), vec!["16일"]);
         assert_eq!(res("12/11~2027-01-05"), vec!["25일"]);
         assert_eq!(res("12/20부터 1/5까지"), vec!["16일"]);
         assert!(evaluate_on("12/11~12/18", today())[0].0.contains("양끝 포함 8일 · 영업일 5일"));
@@ -723,6 +723,7 @@ mod tests {
                 .collect()
         };
         let today = local_today().unwrap();
+        assert!(run(".pdf 오늘+1일").is_empty());
         assert_eq!(run("오늘+0일"), vec![today.label()]);
         assert_eq!(run("1+1"), vec!["2".to_string()]);
         assert!(run("견적서").is_empty());

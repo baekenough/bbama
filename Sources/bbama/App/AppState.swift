@@ -24,6 +24,7 @@ enum LauncherRow: Identifiable {
             switch item {
             case .calculator: return nil
             case .app(_, _, let path, _, _): return path
+            case .folder(let path, _, _, _, _): return path
             case .document(_, let path, _, _, _, _, _, _, _): return path
             }
         }
@@ -283,6 +284,7 @@ final class AppState: ObservableObject {
         } else {
             nextRows.append(contentsOf: instantRows)
         }
+        nextRows = withCurrencyRows(nextRows, for: trimmed)
 
         self.rows = nextRows
         if selectedIndex >= nextRows.count {
@@ -392,6 +394,17 @@ final class AppState: ObservableObject {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 } else {
                     NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                }
+                onRequestHideLauncher?()
+
+            case .folder(let path, _, _, _, _):
+                // ↩ opens the folder in Finder, ⌘↩ shows it selected in its parent folder.
+                let url = URL(fileURLWithPath: path, isDirectory: true)
+                if revealInFinder {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } else if !NSWorkspace.shared.open(url) {
+                    aiStatusText = "폴더를 열 수 없습니다 (옮겨졌거나 지워졌을 수 있음)"
+                    return
                 }
                 onRequestHideLauncher?()
 

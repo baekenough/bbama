@@ -9,6 +9,9 @@ use crate::search::{calculator, filters, hangul};
 /// Flat bonus for a document that contains the whole multi-token query as one exact string.
 const PHRASE_MATCH_BONUS: f64 = 600.0;
 
+/// Folder rows (`kind: "folder"`) mixed into the instant results.
+pub mod folders;
+
 pub fn instant_search(
     db: &Database,
     req: &InstantSearchRequest,
@@ -49,6 +52,15 @@ pub fn instant_search(
 
     let mut items: Vec<(f64, InstantItem)> = Vec::new();
 
+    // 0. Korean money helpers (부가세 split/gross-up, 한글 금액, 1억2천-style units) as calculator rows.
+    //    Like the calculator, hidden while an extension filter is present (documents only).
+    if exts.is_empty() {
+        for (idx, (expression, result)) in crate::search::money::evaluate(query).into_iter().enumerate() {
+            let score = 2000.0 - idx as f64 * 0.01;
+            items.push((score, InstantItem::Calculator { expression, result, score }));
+        }
+    }
+
     // 1. Calculator (documents only when an extension filter is present)
     let calc = if exts.is_empty() {
         calculator::evaluate_expression(query)
@@ -64,6 +76,14 @@ pub fn instant_search(
                 score: 2000.0,
             },
         ));
+    }
+
+    // 1b. Date calculator (오늘+45일, 12/30까지, +10영업일) as calculator rows.
+    if exts.is_empty() {
+        for (idx, (expression, result)) in crate::search::dates::evaluate(query).into_iter().enumerate() {
+            let score = 1999.0 - idx as f64 * 0.01;
+            items.push((score, InstantItem::Calculator { expression, result, score }));
+        }
     }
 
     // 2. App launcher fuzzy matching (including Korean choseong)
@@ -93,6 +113,12 @@ pub fn instant_search(
                 },
             ));
         }
+    }
+
+    // 2b. Folders holding indexed documents, at most a few rows (search::folders).
+    //     Like apps and the calculator, hidden while an extension filter is present.
+    if req.include_folders && exts.is_empty() {
+        items.extend(folders::folder_rows(db, query)?);
     }
 
     // 3. Document search: FTS5 (trigram) + short-token LIKE + Graph boost
@@ -613,6 +639,7 @@ mod tests {
         let res = instant_search(
             db,
             &InstantSearchRequest {
+                include_folders: true,
                 query: query.to_string(),
                 utc_offset_secs: None,
                 apps: vec![],
@@ -814,6 +841,7 @@ mod tests {
         instant_search(
             db,
             &InstantSearchRequest {
+                include_folders: true,
                 query: query.to_string(),
                 utc_offset_secs: None,
                 apps,

@@ -31,6 +31,13 @@ impl<T: Serialize> FfiResponse<T> {
 pub struct ScanConfig {
     #[serde(default)]
     pub extra_excluded_dirs: Vec<String>,
+    /// Extra scan roots in addition to the primary root (e.g. ~/OneDrive, which is a symlink into
+    /// ~/Library/CloudStorage and is therefore never reached from the home walk).
+    #[serde(default)]
+    pub extra_included_dirs: Vec<String>,
+    /// Names from DEFAULT_EXCLUDED_DIR_NAMES that the user switched off.
+    #[serde(default)]
+    pub disabled_default_excludes: Vec<String>,
     #[serde(default)]
     pub allowed_extensions: Vec<String>,
     #[serde(default = "default_max_file_size")]
@@ -45,6 +52,8 @@ impl Default for ScanConfig {
     fn default() -> Self {
         Self {
             extra_excluded_dirs: vec![],
+            extra_included_dirs: vec![],
+            disabled_default_excludes: vec![],
             allowed_extensions: vec![],
             max_file_size_bytes: default_max_file_size(),
         }
@@ -56,6 +65,9 @@ pub struct ScanDiffResult {
     pub native_files: Vec<String>,
     pub kordoc_files: Vec<String>,
     pub deleted_paths: Vec<String>,
+    /// Cloud "online-only" (dataless) files: index by name/path only, never read their content.
+    #[serde(default)]
+    pub placeholder_files: Vec<String>,
     pub unchanged_count: usize,
     pub scanned_total: usize,
 }

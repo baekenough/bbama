@@ -267,6 +267,10 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     /// User-recorded shortcut. When set it overrides `hotkeyPreset`.
     var customHotkey: HotkeyShortcut? = nil
     var extraExcludedDirs: [String] = []
+    /// Extra folders scanned besides ~ (e.g. ~/OneDrive, which points into ~/Library/CloudStorage).
+    var extraIncludedDirs: [String] = []
+    /// Default exclusion folder names (IndexingCoordinator.defaultExcludedDirNames) the user turned off.
+    var disabledDefaultExcludes: [String] = []
     var allowedExtensions: [String] = [
         "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv"
     ]
@@ -302,6 +306,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         customHotkey = field(.customHotkey, customHotkey)
         if customHotkey?.isValidGlobalHotkey == false { customHotkey = nil }
         extraExcludedDirs = field(.extraExcludedDirs, extraExcludedDirs)
+        extraIncludedDirs = field(.extraIncludedDirs, extraIncludedDirs)
+        disabledDefaultExcludes = field(.disabledDefaultExcludes, disabledDefaultExcludes)
         allowedExtensions = field(.allowedExtensions, allowedExtensions)
         collapseDuplicates = field(.collapseDuplicates, collapseDuplicates)
         maxFileSizeMB = field(.maxFileSizeMB, maxFileSizeMB)
@@ -356,6 +362,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     func toScanConfig() -> ScanConfigDTO {
         ScanConfigDTO(
             extra_excluded_dirs: extraExcludedDirs,
+            extra_included_dirs: extraIncludedDirs,
+            disabled_default_excludes: disabledDefaultExcludes,
             allowed_extensions: allowedExtensions,
             max_file_size_bytes: UInt64(max(1, maxFileSizeMB)) * 1024 * 1024
         )

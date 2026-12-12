@@ -174,6 +174,7 @@ final class AppState: ObservableObject {
                     await MainActor.run { self?.settingsStore.settings ?? BbamaSettings() }
                 }
             }
+            self.observeScanScopeChanges()
             // The periodic loop must not depend on the startup scan finishing (it can block on a privacy prompt); overlapping scans are prevented by the existing isScanning guard, and the loop logs a skip in that case.
             self.startPeriodicRescan()
             // Run an initial low-priority incremental scan on startup
@@ -189,6 +190,29 @@ final class AppState: ObservableObject {
             return .seconds(max(10, value))
         }
         return .seconds(3600)
+    }
+
+    /// Included folders or default exclusions changed in Settings: re-target the FSEvents
+    /// stream and rescan (debounced, and after any scan already running), so the change
+    /// shows up without waiting for the hourly rescan.
+    private func observeScanScopeChanges() {
+        settingsStore.$settings
+            .map { [$0.extraIncludedDirs, $0.disabledDefaultExcludes] }
+            .removeDuplicates()
+            .dropFirst()
+            .debounce(for: .seconds(1.5), scheduler: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, let indexer = self.indexer else { return }
+                    await indexer.refreshWatchedRoots()
+                    while self.isScanning {
+                        try? await Task.sleep(for: .seconds(2))
+                    }
+                    self.addLog("스캔 범위 변경: 다시 스캔합니다")
+                    await self.triggerFullScan()
+                }
+            }
+            .store(in: &cancellables)
     }
 
     /// Safety net for FSEvents that can be dropped (sleep, MustScanSubDirs, ...).

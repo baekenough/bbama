@@ -278,7 +278,7 @@ struct SettingsView: View {
     private var indexingTab: some View {
         Form {
             Section("스캔 범위 및 자동 제외") {
-                Text("홈 폴더(~) 전체를 스캔하며 시스템(~/Library), iCloud, Google Drive·Dropbox·OneDrive, 숨김 폴더(.), 개발 캐시(node_modules, .git, target 등)는 자동 제외됩니다.")
+                Text("홈 폴더(~) 전체를 스캔합니다. 숨김 폴더(.)와 아래 '기본 제외 폴더'는 건너뛰며, ~/Library 안에 있는 클라우드 폴더(OneDrive·Google Drive·Dropbox·iCloud)는 '추가 포함 폴더'에 넣어야 검색됩니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -309,6 +309,8 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            IndexScopeSettingsSections(settingsStore: settingsStore)
 
             Section("대상 문서 확장자 & kordoc 워커") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 72))], spacing: 6) {

@@ -13,6 +13,7 @@ final class SettingsViewUIState: ObservableObject {
 
 struct SettingsView: View {
     @StateObject private var ui = SettingsViewUIState()
+    @StateObject private var recorder = HotkeyRecorderModel()
     @ObservedObject var state: AppState
     @ObservedObject var settingsStore: SettingsStore
 
@@ -44,6 +45,9 @@ struct SettingsView: View {
         }
         .padding(16)
         .frame(width: 560, height: 430)
+        .onDisappear {
+            recorder.cancel()
+        }
         .onAppear {
             ui.launchAtLogin = settingsStore.isLaunchAtLoginEnabled
             Task { await state.refreshStats() }
@@ -51,17 +55,89 @@ struct SettingsView: View {
     }
 
     // MARK: - 1. General Tab
+    private static let customHotkeyTag = "custom"
+
+    /// Radio selection: a preset's rawValue, or "custom" when a recorded shortcut is active.
+    private var hotkeyChoice: Binding<String> {
+        Binding(
+            get: {
+                settingsStore.settings.customHotkey == nil
+                    ? settingsStore.settings.hotkeyPreset.rawValue
+                    : Self.customHotkeyTag
+            },
+            set: { value in
+                if let preset = HotkeyPreset(rawValue: value) {
+                    recorder.cancel()
+                    settingsStore.settings.hotkeyPreset = preset
+                    settingsStore.settings.customHotkey = nil
+                } else if settingsStore.settings.customHotkey == nil {
+                    startRecordingHotkey()
+                }
+            }
+        )
+    }
+
+    private func startRecordingHotkey() {
+        recorder.onRecordingChanged = { [weak state] recording in
+            state?.onHotkeyRecordingChanged?(recording)
+        }
+        recorder.start { shortcut in
+            // Request consent only for an explicit choice, never at launch or on cancel.
+            if shortcut.isDoubleTap {
+                _ = HotkeyManager.isAccessibilityTrusted(prompt: true)
+            }
+            settingsStore.settings.customHotkey = shortcut
+        }
+    }
+
     private var generalTab: some View {
         Form {
             Section("글로벌 런처 단축키") {
-                Picker("런처 열기 단축키", selection: $settingsStore.settings.hotkeyPreset) {
+                Picker("런처 열기 단축키", selection: hotkeyChoice) {
                     ForEach(HotkeyPreset.allCases) { preset in
-                        Text(preset.displayName).tag(preset)
+                        Text(preset.displayName).tag(preset.rawValue)
                     }
+                    Text("직접 지정").tag(Self.customHotkeyTag)
                 }
                 .pickerStyle(.radioGroup)
 
-                if settingsStore.settings.hotkeyPreset == .commandSpace {
+                HStack {
+                    Text("직접 지정한 단축키")
+                    Spacer()
+                    HotkeyRecorderField(
+                        recorder: recorder,
+                        shortcut: settingsStore.settings.customHotkey,
+                        onStart: startRecordingHotkey
+                    )
+                    if settingsStore.settings.customHotkey != nil && !recorder.isRecording {
+                        Button("지우기") {
+                            settingsStore.settings.customHotkey = nil
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                if let hint = recorder.hint {
+                    Text(hint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let error = state.hotkeyRegistrationError, !recorder.isRecording {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                    if settingsStore.settings.activeHotkey.isDoubleTap {
+                        Button("손쉬운 사용 설정 열기") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                if settingsStore.settings.activeHotkey.hasSameKeys(as: HotkeyPreset.commandSpace.shortcut) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("⌘Space로 Spotlight를 대체하려면 macOS 시스템 설정에서 기본 Spotlight 단축키를 꺼주세요.")
                             .font(.caption)
@@ -76,6 +152,10 @@ struct SettingsView: View {
                     .padding(.top, 4)
                 }
             }
+            // Opt-in currency conversion (uses the network only while it is on).
+            CurrencySettingsSection(settingsStore: settingsStore)
+
+            DuplicateCollapseSettingsSection(settings: $settingsStore.settings)
 
             Section("시작 옵션") {
                 Toggle("로그인 시 bbama 자동 실행", isOn: $ui.launchAtLogin)
@@ -101,6 +181,8 @@ struct SettingsView: View {
                     .controlSize(.small)
                 }
             }
+
+            WebSearchSettingsSection(settingsStore: settingsStore)
         }
         .formStyle(.grouped)
     }
@@ -251,6 +333,13 @@ struct SettingsView: View {
 
                 TextField("bun 경로", text: $settingsStore.settings.bunPath, prompt: Text("비워 두면 앱에 포함된 Bun 사용"))
                 TextField("kordoc-worker.mjs 경로", text: $settingsStore.settings.kordocWorkerPath)
+            }
+
+            Section("런처 검색 결과") {
+                Toggle("폴더도 검색 결과에 보여주기", isOn: $settingsStore.settings.searchFolders)
+                Text("색인된 문서가 들어 있는 폴더를 이름으로 찾습니다 (예: 「위탁」 → 02.위탁). 최대 3개까지 보이고, ↩ 폴더 열기 · ⌘↩ 상위 폴더에서 보기.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

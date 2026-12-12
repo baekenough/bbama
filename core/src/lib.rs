@@ -346,6 +346,25 @@ pub extern "C" fn bbama_get_documents_by_ids(
     })
 }
 
+/// Hard ceiling for the text preview so a huge spreadsheet cannot produce a multi-MB JSON payload.
+pub const DOCUMENT_TEXT_MAX_CHARS: usize = 300_000;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_get_document_text(
+    core: *mut BbamaCore,
+    doc_id: i64,
+    max_chars: i32,
+) -> *mut c_char {
+    with_read_db(core, |db| {
+        let cap = if max_chars <= 0 {
+            DOCUMENT_TEXT_MAX_CHARS
+        } else {
+            (max_chars as usize).min(DOCUMENT_TEXT_MAX_CHARS)
+        };
+        db.get_document_text(doc_id, cap).map_err(|e| e.to_string())
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn bbama_record_open(core: *mut BbamaCore, doc_id: i64) -> *mut c_char {
     with_write_db(core, |db| {
@@ -524,6 +543,136 @@ mod tests {
         assert_eq!(stats.hash_card_reuses, 1);
         assert_eq!(stats.ai_cache_total_hits, 1);
 
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    fn text_fixture_doc(dir: &std::path::Path, name: &str, sections: Vec<(&str, &str)>) -> ParsedDocInput {
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        fs::write(&path, "fixture").unwrap();
+        ParsedDocInput {
+            path: path.to_string_lossy().to_string(),
+            home_path: dir.parent().unwrap().to_string_lossy().to_string(),
+            title: Some("제목".into()),
+            toc: vec!["1. 개요".into(), "2. 견적".into()],
+            has_tables: false,
+            preview: "미리보기".into(),
+            sections: sections
+                .into_iter()
+                .map(|(h, c)| models::SectionInput {
+                    heading_path: h.into(),
+                    content: c.into(),
+                    has_table: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn test_get_document_text_full_missing_and_truncated() {
+        let tmp_dir = std::env::temp_dir().join(format!("bbama_text_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let mut db = Database::open_in_memory().unwrap();
+
+        let doc = text_fixture_doc(
+            &tmp_dir.join("문서"),
+            "2026_견적서.hwp",
+            vec![("1. 개요", "원오디너리맨션 견적 개요"), ("2. 견적", "의자 4개 1,200,000원")],
+        );
+        let up = db.upsert_parsed_document(&doc).unwrap();
+
+        // Full text, sections in order, TOC and metadata.
+        let t = db.get_document_text(up.doc_id, 10_000).unwrap();
+        assert!(t.found);
+        assert_eq!(t.filename, "2026_견적서.hwp");
+        assert_eq!(t.folder_path, "문서");
+        assert_eq!(t.ext, "hwp");
+        assert_eq!(t.parse_status, "ok");
+        assert_eq!(t.toc_text, "1. 개요 > 2. 견적");
+        assert_eq!(t.mtime_date.len(), 10);
+        assert_eq!(t.sections.len(), 2);
+        assert_eq!(t.sections[1].content, "의자 4개 1,200,000원");
+        assert!(!t.truncated);
+        assert_eq!(t.returned_chars, t.total_chars);
+
+        // Missing id -> found = false, no error.
+        let missing = db.get_document_text(999_999, 10_000).unwrap();
+        assert!(!missing.found);
+        assert!(missing.sections.is_empty());
+
+        // Truncation counts characters (not bytes) and stops mid-section.
+        let cut = db.get_document_text(up.doc_id, 10).unwrap();
+        assert!(cut.truncated);
+        assert_eq!(cut.returned_chars, 10);
+        let joined: String = cut.sections.iter().map(|s| format!("{}{}", s.heading, s.content)).collect();
+        assert_eq!(joined.chars().count(), 10);
+        assert_eq!(cut.total_chars, t.total_chars);
+
+        // Exactly at the boundary of the first section: second section is dropped, not split.
+        let first_len = "1. 개요".chars().count() + "원오디너리맨션 견적 개요".chars().count();
+        let edge = db.get_document_text(up.doc_id, first_len).unwrap();
+        assert!(edge.truncated);
+        assert_eq!(edge.sections.len(), 1);
+        assert_eq!(edge.returned_chars, first_len);
+
+        // A later parse failure hides the stale text and reports the error.
+        db.mark_parse_failed(&ParseFailureInput {
+            path: doc.path.clone(),
+            home_path: doc.home_path.clone(),
+            error: "kordoc: 암호화된 문서".into(),
+        })
+        .unwrap();
+        let failed = db.get_document_text(up.doc_id, 10_000).unwrap();
+        assert!(failed.found);
+        assert_eq!(failed.parse_status, "failed");
+        assert_eq!(failed.parse_error.as_deref(), Some("kordoc: 암호화된 문서"));
+        assert!(failed.sections.is_empty());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_get_document_text_ffi_json_and_cap() {
+        let tmp_dir = std::env::temp_dir().join(format!("bbama_text_ffi_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("index.db");
+        let core = bbama_open(CString::new(db_path.to_string_lossy().as_ref()).unwrap().as_ptr());
+        assert!(!core.is_null());
+
+        let big = "가".repeat(DOCUMENT_TEXT_MAX_CHARS + 50);
+        let doc = text_fixture_doc(&tmp_dir.join("home"), "big.hwpx", vec![("", big.as_str())]);
+        let json = CString::new(serde_json::to_string(&doc).unwrap()).unwrap();
+        let up_ptr = bbama_upsert_parsed_doc(core, json.as_ptr());
+        let up: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(up_ptr) }.to_str().unwrap()).unwrap();
+        bbama_free_string(up_ptr);
+        let doc_id = up["data"]["doc_id"].as_i64().unwrap();
+
+        // max_chars above the hard ceiling is clamped.
+        let ptr = bbama_get_document_text(core, doc_id, i32::MAX);
+        let v: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
+        bbama_free_string(ptr);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["data"]["truncated"], true);
+        assert_eq!(v["data"]["returned_chars"].as_u64().unwrap() as usize, DOCUMENT_TEXT_MAX_CHARS);
+        assert_eq!(v["data"]["total_chars"].as_u64().unwrap() as usize, DOCUMENT_TEXT_MAX_CHARS + 50);
+
+        // Missing id still returns ok with found = false; null core is an error.
+        let ptr = bbama_get_document_text(core, 424242, 100);
+        let v: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
+        bbama_free_string(ptr);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["data"]["found"], false);
+        let ptr = bbama_get_document_text(std::ptr::null_mut(), 1, 100);
+        let v: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
+        bbama_free_string(ptr);
+        assert_eq!(v["ok"], false);
+
+        bbama_close(core);
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

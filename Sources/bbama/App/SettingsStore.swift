@@ -1,3 +1,4 @@
+import AppKit
 import Carbon
 import Foundation
 import ServiceManagement
@@ -55,6 +56,184 @@ enum HotkeyPreset: String, Codable, CaseIterable, Identifiable, Sendable {
         case .controlSpace: return UInt32(controlKey)
         }
     }
+
+    var shortcut: HotkeyShortcut {
+        HotkeyShortcut(keyCode: keyCode, carbonModifiers: carbonModifiers, keyLabel: "Space")
+    }
+}
+
+/// A global hotkey: one key plus Carbon modifier flags (cmdKey / optionKey / controlKey / shiftKey).
+struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
+    var keyCode: UInt32
+    var carbonModifiers: UInt32
+    /// Key name captured when the shortcut was recorded, so the label follows the user's keyboard layout.
+    var keyLabel: String
+    /// Alfred-style "double-tap a modifier" (e.g. ⌘ ⌘). `keyCode` is then the left-side modifier key code
+    /// and `carbonModifiers` is 0. Needs Accessibility permission, since Carbon hotkeys cannot express it.
+    var isDoubleTap: Bool = false
+
+    private static let modifierOrder: [(UInt32, String)] = [
+        (UInt32(controlKey), "⌃"),
+        (UInt32(optionKey), "⌥"),
+        (UInt32(shiftKey), "⇧"),
+        (UInt32(cmdKey), "⌘")
+    ]
+
+    var modifierSymbols: String {
+        Self.modifierOrder.filter { carbonModifiers & $0.0 != 0 }.map(\.1).joined()
+    }
+
+    /// e.g. "⌃⌥Space", "⌘⇧K", "F5", "⌘⌘"
+    var displayString: String {
+        if isDoubleTap, let symbol = Self.doubleTapSymbols[Int(keyCode)] {
+            return symbol + symbol
+        }
+        // Prefer a label derived from the key code, so a shortcut recorded with the Korean input source
+        // shows "⌘K" rather than "⌘ㅋ" (older settings may still hold such a label).
+        let key = Self.keyName(forKeyCode: keyCode) ?? (keyLabel.isEmpty ? "Key \(keyCode)" : keyLabel)
+        return modifierSymbols + key
+    }
+
+    /// Same physical shortcut (key code, modifiers, double tap), ignoring the stored label.
+    func hasSameKeys(as other: HotkeyShortcut) -> Bool {
+        keyCode == other.keyCode && carbonModifiers == other.carbonModifiers && isDoubleTap == other.isDoubleTap
+    }
+
+    var isFunctionKey: Bool { Self.functionKeyCodes.contains(Int(keyCode)) }
+
+    /// A global hotkey needs ⌘, ⌥ or ⌃ (⇧ alone would swallow normal typing); F-keys may stand alone.
+    var isValidGlobalHotkey: Bool {
+        guard UInt16(exactly: keyCode) != nil else { return false }
+        if isDoubleTap { return Self.doubleTapSymbols[Int(keyCode)] != nil }
+        let required = UInt32(cmdKey) | UInt32(optionKey) | UInt32(controlKey)
+        if Self.modifierOnlyKeyCodes.contains(Int(keyCode)) { return false }
+        return carbonModifiers & required != 0 || isFunctionKey
+    }
+
+    /// The modifier a double-tap shortcut listens for.
+    var doubleTapFlag: NSEvent.ModifierFlags {
+        switch Int(keyCode) {
+        case kVK_Command: return .command
+        case kVK_Option: return .option
+        case kVK_Control: return .control
+        case kVK_Shift: return .shift
+        default: return []
+        }
+    }
+
+    /// Double-tap shortcut for a single modifier flag (.command, .option, .control or .shift).
+    static func doubleTap(_ flag: NSEvent.ModifierFlags) -> HotkeyShortcut? {
+        let code: Int
+        switch flag {
+        case .command: code = kVK_Command
+        case .option: code = kVK_Option
+        case .control: code = kVK_Control
+        case .shift: code = kVK_Shift
+        default: return nil
+        }
+        return HotkeyShortcut(keyCode: UInt32(code), carbonModifiers: 0, keyLabel: "", isDoubleTap: true)
+    }
+
+    private static let doubleTapSymbols: [Int: String] = [
+        kVK_Command: "⌘", kVK_Option: "⌥", kVK_Control: "⌃", kVK_Shift: "⇧"
+    ]
+
+    static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
+        var mods: UInt32 = 0
+        if flags.contains(.command) { mods |= UInt32(cmdKey) }
+        if flags.contains(.option) { mods |= UInt32(optionKey) }
+        if flags.contains(.control) { mods |= UInt32(controlKey) }
+        if flags.contains(.shift) { mods |= UInt32(shiftKey) }
+        return mods
+    }
+
+    /// Builds a shortcut from a recorded key-down event.
+    /// The label comes from the key code (independent of the input source); the typed character is only a fallback.
+    static func from(event: NSEvent) -> HotkeyShortcut {
+        let keyCode = UInt32(event.keyCode)
+        let raw = event.charactersIgnoringModifiers ?? ""
+        let label = keyName(forKeyCode: keyCode) ?? raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return HotkeyShortcut(
+            keyCode: keyCode,
+            carbonModifiers: carbonModifiers(from: event.modifierFlags),
+            keyLabel: label
+        )
+    }
+
+    /// Key name for a key code, independent of the current input source (Korean 2-set gives jamo otherwise):
+    /// special keys first, then the user's ASCII-capable layout (so AZERTY/Dvorak users still see their letters),
+    /// then a US ANSI table.
+    static func keyName(forKeyCode keyCode: UInt32) -> String? {
+        if let special = specialKeyLabels[Int(keyCode)] { return special }
+        if let ascii = asciiLayoutCharacter(forKeyCode: keyCode) { return ascii }
+        return usANSIKeyLabels[Int(keyCode)]
+    }
+
+    /// Character produced by `keyCode` (no modifiers) on the current ASCII-capable keyboard layout.
+    static func asciiLayoutCharacter(forKeyCode keyCode: UInt32) -> String? {
+        guard let code = UInt16(exactly: keyCode),
+              let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let rawData = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(rawData).takeUnretainedValue() as Data
+        var deadKeyState: UInt32 = 0
+        var length = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        let status = data.withUnsafeBytes { buffer -> OSStatus in
+            guard let layout = buffer.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return -1 }
+            return UCKeyTranslate(
+                layout, code, UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeyState, chars.count, &length, &chars
+            )
+        }
+        guard status == noErr, length > 0 else { return nil }
+        let text = String(utf16CodeUnits: chars, count: length).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.unicodeScalars.allSatisfy({ $0.isASCII && $0.value >= 0x21 }) else { return nil }
+        return text.uppercased()
+    }
+
+    static let usANSIKeyLabels: [Int: String] = [
+        kVK_ANSI_A: "A", kVK_ANSI_B: "B", kVK_ANSI_C: "C", kVK_ANSI_D: "D", kVK_ANSI_E: "E", kVK_ANSI_F: "F",
+        kVK_ANSI_G: "G", kVK_ANSI_H: "H", kVK_ANSI_I: "I", kVK_ANSI_J: "J", kVK_ANSI_K: "K", kVK_ANSI_L: "L",
+        kVK_ANSI_M: "M", kVK_ANSI_N: "N", kVK_ANSI_O: "O", kVK_ANSI_P: "P", kVK_ANSI_Q: "Q", kVK_ANSI_R: "R",
+        kVK_ANSI_S: "S", kVK_ANSI_T: "T", kVK_ANSI_U: "U", kVK_ANSI_V: "V", kVK_ANSI_W: "W", kVK_ANSI_X: "X",
+        kVK_ANSI_Y: "Y", kVK_ANSI_Z: "Z",
+        kVK_ANSI_0: "0", kVK_ANSI_1: "1", kVK_ANSI_2: "2", kVK_ANSI_3: "3", kVK_ANSI_4: "4",
+        kVK_ANSI_5: "5", kVK_ANSI_6: "6", kVK_ANSI_7: "7", kVK_ANSI_8: "8", kVK_ANSI_9: "9",
+        kVK_ANSI_Minus: "-", kVK_ANSI_Equal: "=", kVK_ANSI_LeftBracket: "[", kVK_ANSI_RightBracket: "]",
+        kVK_ANSI_Backslash: "\\", kVK_ANSI_Semicolon: ";", kVK_ANSI_Quote: "'", kVK_ANSI_Comma: ",",
+        kVK_ANSI_Period: ".", kVK_ANSI_Slash: "/", kVK_ANSI_Grave: "`"
+    ]
+
+    private static let functionKeyCodes: Set<Int> = [
+        kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+        kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20
+    ]
+
+    private static let modifierOnlyKeyCodes: Set<Int> = [
+        kVK_Command, kVK_RightCommand, kVK_Shift, kVK_RightShift, kVK_Option, kVK_RightOption,
+        kVK_Control, kVK_RightControl, kVK_CapsLock, kVK_Function
+    ]
+
+    private static let specialKeyLabels: [Int: String] = [
+        kVK_Space: "Space", kVK_Return: "↩", kVK_Tab: "⇥", kVK_Escape: "⎋",
+        kVK_Delete: "⌫", kVK_ForwardDelete: "⌦", kVK_LeftArrow: "←", kVK_RightArrow: "→",
+        kVK_UpArrow: "↑", kVK_DownArrow: "↓", kVK_Home: "↖", kVK_End: "↘",
+        kVK_PageUp: "⇞", kVK_PageDown: "⇟",
+        kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5",
+        kVK_F6: "F6", kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10",
+        kVK_F11: "F11", kVK_F12: "F12", kVK_F13: "F13", kVK_F14: "F14", kVK_F15: "F15",
+        kVK_F16: "F16", kVK_F17: "F17", kVK_F18: "F18", kVK_F19: "F19", kVK_F20: "F20"
+    ]
+}
+
+extension HotkeyShortcut {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        keyCode = try c.decode(UInt32.self, forKey: .keyCode)
+        carbonModifiers = try c.decode(UInt32.self, forKey: .carbonModifiers)
+        keyLabel = (try? c.decodeIfPresent(String.self, forKey: .keyLabel)) ?? ""
+        isDoubleTap = (try? c.decodeIfPresent(Bool.self, forKey: .isDoubleTap)) ?? false
+    }
 }
 
 /// Persisted as settings.json. Decoding is hand-written so a missing or wrong-typed key falls back to its default
@@ -67,6 +246,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     /// Empty means "use the Bun bundled in the app" (falls back to a system Bun).
     var bunPath: String = ""
     var kordocWorkerPath: String = ""
+    /// Alfred-style launcher web search keywords ("n 검색어" → 네이버).
+    var webSearchKeywords: [WebSearchKeyword] = WebSearchKeyword.defaults
 
     var claudeSearchModel: String = "haiku"
     var claudeCardModel: String = "sonnet"
@@ -77,12 +258,21 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var claudeBaseURL: String = ""
     var codexBaseURL: String = ""
 
+    /// Show folders (e.g. `02.위탁`) in launcher results next to documents and apps.
+    var searchFolders: Bool = true
+
     var hotkeyPreset: HotkeyPreset = .optionSpace
+    /// User-recorded shortcut. When set it overrides `hotkeyPreset`.
+    var customHotkey: HotkeyShortcut? = nil
     var extraExcludedDirs: [String] = []
     var allowedExtensions: [String] = [
         "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv"
     ]
+    /// Show byte-identical copies (Downloads/Desktop, `name (1).ext`) as one search row with "외 N곳".
+    var collapseDuplicates: Bool = true
     var maxFileSizeMB: Int = 50
+    /// Launcher currency conversion with Hana Bank rates ("100 eur"). Off by default because it uses the network.
+    var currencyConversionEnabled: Bool = false
     var autoBuildCards: Bool = false
     var cardBatchSize: Int = 15
 
@@ -105,11 +295,17 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         codexCardModel = field(.codexCardModel, codexCardModel)
         claudeBaseURL = field(.claudeBaseURL, claudeBaseURL)
         codexBaseURL = field(.codexBaseURL, codexBaseURL)
+        webSearchKeywords = field(.webSearchKeywords, webSearchKeywords)
         hotkeyPreset = field(.hotkeyPreset, hotkeyPreset)
+        customHotkey = field(.customHotkey, customHotkey)
+        if customHotkey?.isValidGlobalHotkey == false { customHotkey = nil }
         extraExcludedDirs = field(.extraExcludedDirs, extraExcludedDirs)
         allowedExtensions = field(.allowedExtensions, allowedExtensions)
+        collapseDuplicates = field(.collapseDuplicates, collapseDuplicates)
         maxFileSizeMB = field(.maxFileSizeMB, maxFileSizeMB)
+        currencyConversionEnabled = field(.currencyConversionEnabled, currencyConversionEnabled)
         autoBuildCards = field(.autoBuildCards, autoBuildCards)
+        searchFolders = field(.searchFolders, searchFolders)
         cardBatchSize = field(.cardBatchSize, cardBatchSize)
     }
 
@@ -142,6 +338,11 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         }
     }
 
+    /// The shortcut actually registered: the recorded one if any, otherwise the preset.
+    var activeHotkey: HotkeyShortcut {
+        customHotkey ?? hotkeyPreset.shortcut
+    }
+
     var activeCLIPath: String {
         switch provider {
         case .claude: return claudeCLIPath
@@ -161,7 +362,10 @@ struct BbamaSettings: Codable, Equatable, Sendable {
 @MainActor
 final class SettingsStore: ObservableObject {
     @Published var settings: BbamaSettings {
-        didSet { save() }
+        didSet {
+            save()
+            DuplicateCollapsePreference.set(settings.collapseDuplicates)
+        }
     }
 
     private let settingsURL: URL
@@ -195,7 +399,9 @@ final class SettingsStore: ObservableObject {
             loaded.bunPath = ""
         }
         let bunPathChanged = loaded.bunPath != originalBunPath
+        FolderSearchPreference.isEnabled = loaded.searchFolders
         self.settings = loaded
+        DuplicateCollapsePreference.set(loaded.collapseDuplicates)
         // didSet does not fire inside init, so persist load-time corrections explicitly.
         if workerPathChanged || bunPathChanged { save() }
     }
@@ -240,6 +446,7 @@ final class SettingsStore: ObservableObject {
     }
 
     private func save() {
+        FolderSearchPreference.isEnabled = settings.searchFolders
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(settings) {

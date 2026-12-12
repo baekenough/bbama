@@ -1,0 +1,32 @@
+import AppKit
+import Carbon
+import Foundation
+
+@main
+struct LauncherTests {
+    @MainActor static func main() throws {
+        let text = "café".decomposedStringWithCanonicalMapping + " report"
+        let hits = PreviewHighlighter.ranges(of: ["report"], in: text)
+        precondition(hits.map { (text as NSString).substring(with: $0) } == ["report"])
+        precondition(TextPreviewPolicy.route(path: "/test.hwpx", ext: "hwpx", docId: 4, fileExists: true) == .text(docId: 4))
+        precondition(CurrencyQueryParser.parse("1억2천원 usd")?.amount == 120_000_000)
+        precondition(CurrencyQueryParser.parse("12.50 usd")?.amount == 12.5)
+        let web = WebSearchMatcher.match(query: "g 한글 & #1", keywords: WebSearchKeyword.defaults)!
+        precondition(URLComponents(url: web.url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "한글 & #1")
+        precondition(WebSearchMatcher.match(query: "g", keywords: WebSearchKeyword.defaults) == nil)
+        let bad = Data(#"{"customHotkey":{"keyCode":70000,"carbonModifiers":256}}"#.utf8)
+        let settings = try JSONDecoder().decode(BbamaSettings.self, from: bad)
+        precondition(settings.customHotkey == nil)
+        var calls: [String] = []
+        let registration = HotkeyConflictCheck.register(releaseProbe: {
+            calls.append("release")
+            return noErr
+        }) { flags in
+            calls.append(flags == 0 ? "normal" : "probe")
+            return noErr
+        }
+        precondition(calls == ["probe", "release", "normal"])
+        precondition(registration.registered && !registration.exclusive)
+        print("Launcher regressions passed")
+    }
+}

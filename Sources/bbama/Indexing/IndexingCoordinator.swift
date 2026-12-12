@@ -299,7 +299,8 @@ actor IndexingCoordinator {
         if !kordocFiles.isEmpty {
             let runner = KordocRunner(
                 bunPath: SettingsStore.resolveBunPath(settings.bunPath) ?? "",
-                workerScriptPath: settings.kordocWorkerPath
+                workerScriptPath: settings.kordocWorkerPath,
+                ocrEnabled: ImageOCR.isEnabled(allowedExtensions: settings.allowedExtensions)
             )
 
             let chunkSize = 15

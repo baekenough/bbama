@@ -54,6 +54,7 @@ final class KordocProcessRegistry: @unchecked Sendable {
 struct KordocRunner: Sendable {
     let bunPath: String
     let workerScriptPath: String
+    var ocrEnabled = false
 
     func parseBatch(files: [String], maxChars: Int = 40_000) async throws -> [KordocWorkerResult] {
         // Images (and scanned PDFs) are recognized on-device with Vision when 이미지 글자 검색 is on.

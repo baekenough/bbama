@@ -74,3 +74,42 @@ fn enabled_images_go_to_the_parser_queue_and_excluded_folders_still_apply() {
     assert_eq!(names(&off.deleted_paths), vec!["스크린샷 2026-12-11.png", "영수증.JPG"]);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn ocr_is_local_only_but_non_ocr_pdf_stays_in_ai_catalog() {
+    use crate::db::Database;
+    use crate::models::{ParsedDocInput, SectionInput};
+    let home = temp_home("local-only");
+    let mut db = Database::open_in_memory().unwrap();
+    let mut allowed = Vec::new();
+    for (name, heading) in [
+        ("image.png", "이미지 속 글자"),
+        ("scan.pdf", "이미지 속 글자 · 1쪽"),
+        ("text.pdf", "Introduction"),
+    ] {
+        let path = home.join(name);
+        std::fs::write(&path, name).unwrap();
+        let result = db.upsert_parsed_document(&ParsedDocInput {
+            path: path.to_string_lossy().into_owned(),
+            home_path: home.to_string_lossy().into_owned(),
+            title: None,
+            toc: vec![],
+            has_tables: false,
+            preview: name.into(),
+            sections: vec![SectionInput {
+                heading_path: heading.into(),
+                content: name.into(),
+                has_table: false,
+            }],
+        }).unwrap();
+        if name == "text.pdf" {
+            allowed.push(result.doc_id);
+        }
+    }
+    let batch = db.get_pending_card_batch(20, &[]).unwrap();
+    assert_eq!(batch.iter().map(|d| d.doc_id).collect::<Vec<_>>(), allowed);
+    let catalog = crate::search::catalog::collect_ai_candidates(&db, "scan", 20, &[]).unwrap();
+    assert_eq!(catalog.candidate_ids, allowed);
+    assert!(catalog.fts_hint_doc_ids.iter().all(|id| allowed.contains(id)));
+    std::fs::remove_dir_all(home).unwrap();
+}

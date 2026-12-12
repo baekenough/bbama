@@ -24,6 +24,7 @@ enum ImageOCR {
     /// Pause between recognitions so a large backlog does not pin the CPU.
     static let throttle: Duration = .milliseconds(60)
 
+    // Keep the page heading format in sync with the ai_documents view in core/src/db/mod.rs.
     static let ocrHeading = "이미지 속 글자"
 
     static func isImagePath(_ path: String) -> Bool {
@@ -45,18 +46,6 @@ enum ImageOCR {
             let imgs = Set(imageExtensions)
             allowedExtensions.removeAll { imgs.contains($0.lowercased()) }
         }
-    }
-
-    /// Reads the saved settings (the KordocRunner has no settings handle).
-    static func isEnabledInSavedSettings() -> Bool {
-        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return false
-        }
-        let url = appSupport.appendingPathComponent("bbama/settings.json")
-        guard let data = try? Data(contentsOf: url),
-              let settings = try? JSONDecoder().decode(BbamaSettings.self, from: data)
-        else { return false }
-        return isEnabled(allowedExtensions: settings.allowedExtensions)
     }
 
     /// Cloud "online-only" placeholder: opening it would start a download, so never read it.
@@ -223,6 +212,7 @@ enum ImageOCR {
 
     static func isScannedPDFCandidate(_ r: KordocWorkerResult) -> Bool {
         r.success
+            && !LockedFileDetector.isLockedPreview(r.preview)
             && URL(fileURLWithPath: r.path).pathExtension.lowercased() == "pdf"
             && extractedTextLength(r) < scannedPDFTextThreshold
     }
@@ -261,10 +251,10 @@ enum ImageOCRRouter {
 
     /// Returns nil when OCR has nothing to do for this batch (kordoc then runs as before).
     static func route(files: [String], maxChars: Int, runner: KordocRunner) async throws -> [KordocWorkerResult]? {
-        if bypass.get() { return nil }
+        guard !bypass.get(), runner.ocrEnabled else { return nil }
         let images = files.filter(ImageOCR.isImagePath)
         let hasPDF = files.contains { URL(fileURLWithPath: $0).pathExtension.lowercased() == "pdf" }
-        guard !images.isEmpty || (hasPDF && ImageOCR.isEnabledInSavedSettings()) else { return nil }
+        guard !images.isEmpty || hasPDF else { return nil }
 
         let docs = files.filter { !ImageOCR.isImagePath($0) }
         var results: [KordocWorkerResult] = []

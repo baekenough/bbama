@@ -9,6 +9,9 @@ use crate::search::{calculator, hangul};
 /// Flat bonus for a document that contains the whole multi-token query as one exact string.
 const PHRASE_MATCH_BONUS: f64 = 600.0;
 
+/// Folder rows (`kind: "folder"`) mixed into the instant results.
+pub mod folders;
+
 pub fn instant_search(
     db: &Database,
     req: &InstantSearchRequest,
@@ -101,6 +104,12 @@ pub fn instant_search(
                 },
             ));
         }
+    }
+
+    // 2b. Folders holding indexed documents, at most a few rows (search::folders).
+    //     Like apps and the calculator, hidden while an extension filter is present.
+    if req.include_folders && exts.is_empty() {
+        items.extend(folders::folder_rows(db, query)?);
     }
 
     // 3. Document search: FTS5 (trigram) + short-token LIKE + Graph boost
@@ -620,6 +629,7 @@ mod tests {
         let res = instant_search(
             db,
             &InstantSearchRequest {
+                include_folders: true,
                 query: query.to_string(),
                 apps: vec![],
                 limit: 10,
@@ -820,6 +830,7 @@ mod tests {
         instant_search(
             db,
             &InstantSearchRequest {
+                include_folders: true,
                 query: query.to_string(),
                 apps,
                 limit: 10,

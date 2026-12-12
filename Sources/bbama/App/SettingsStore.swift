@@ -77,6 +77,9 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var claudeBaseURL: String = ""
     var codexBaseURL: String = ""
 
+    /// Show folders (e.g. `02.위탁`) in launcher results next to documents and apps.
+    var searchFolders: Bool = true
+
     var hotkeyPreset: HotkeyPreset = .optionSpace
     var extraExcludedDirs: [String] = []
     var allowedExtensions: [String] = [
@@ -113,6 +116,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         maxFileSizeMB = field(.maxFileSizeMB, maxFileSizeMB)
         currencyConversionEnabled = field(.currencyConversionEnabled, currencyConversionEnabled)
         autoBuildCards = field(.autoBuildCards, autoBuildCards)
+        searchFolders = field(.searchFolders, searchFolders)
         cardBatchSize = field(.cardBatchSize, cardBatchSize)
     }
 
@@ -198,6 +202,7 @@ final class SettingsStore: ObservableObject {
             loaded.bunPath = ""
         }
         let bunPathChanged = loaded.bunPath != originalBunPath
+        FolderSearchPreference.isEnabled = loaded.searchFolders
         self.settings = loaded
         // didSet does not fire inside init, so persist load-time corrections explicitly.
         if workerPathChanged || bunPathChanged { save() }
@@ -243,6 +248,7 @@ final class SettingsStore: ObservableObject {
     }
 
     private func save() {
+        FolderSearchPreference.isEnabled = settings.searchFolders
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(settings) {

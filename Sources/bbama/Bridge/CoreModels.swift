@@ -89,11 +89,15 @@ struct InstantSearchRequestDTO: Codable, Sendable {
     let query: String
     let apps: [AppEntryInputDTO]
     let limit: Int
+    /// Also return matching folders (`kind: "folder"`); follows Settings › 폴더도 검색 결과에 보여주기.
+    var include_folders: Bool = FolderSearchPreference.isEnabled
 }
 
 enum InstantItemDTO: Decodable, Sendable, Identifiable {
     case calculator(expression: String, result: String, score: Double)
     case app(name: String, displayName: String, path: String, bundleId: String, score: Double)
+    /// A folder holding indexed documents. `parentPath` is relative to home (`~` for the home folder).
+    case folder(path: String, name: String, parentPath: String, docCount: Int, score: Double)
     case document(
         docId: Int64,
         path: String,
@@ -110,6 +114,7 @@ enum InstantItemDTO: Decodable, Sendable, Identifiable {
         switch self {
         case .calculator(let expr, let res, _): return "calc:\(expr)=\(res)"
         case .app(_, _, let path, _, _): return "app:\(path)"
+        case .folder(let path, _, _, _, _): return "folder:\(path)"
         case .document(let docId, _, _, _, _, _, _, _, _): return "doc:\(docId)"
         }
     }
@@ -117,6 +122,7 @@ enum InstantItemDTO: Decodable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case kind, expression, result, score
         case name, display_name, path, bundle_id
+        case parent_path, doc_count
         case doc_id, filename, folder_path, ext, mtime, summary, snippet
     }
 
@@ -137,6 +143,14 @@ enum InstantItemDTO: Decodable, Sendable, Identifiable {
                 path: try c.decode(String.self, forKey: .path),
                 bundleId: try c.decode(String.self, forKey: .bundle_id),
                 score: try c.decode(Double.self, forKey: .score)
+            )
+        case "folder":
+            self = .folder(
+                path: try c.decode(String.self, forKey: .path),
+                name: try c.decode(String.self, forKey: .name),
+                parentPath: (try? c.decodeIfPresent(String.self, forKey: .parent_path)) ?? "",
+                docCount: (try? c.decodeIfPresent(Int.self, forKey: .doc_count)) ?? 0,
+                score: (try? c.decodeIfPresent(Double.self, forKey: .score)) ?? 0
             )
         case "document":
             self = .document(

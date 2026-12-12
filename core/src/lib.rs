@@ -466,6 +466,7 @@ mod tests {
         let instant = search::instant::instant_search(
             &db,
             &InstantSearchRequest {
+                include_folders: true,
                 query: "보안감사".to_string(),
                 apps: vec![AppEntryInput {
                     name: "KakaoTalk".into(),

@@ -151,6 +151,12 @@ pub struct InstantSearchRequest {
     pub apps: Vec<AppEntryInput>,
     #[serde(default = "default_instant_limit")]
     pub limit: usize,
+    #[serde(default = "default_include_folders")]
+    pub include_folders: bool,
+}
+
+fn default_include_folders() -> bool {
+    true
 }
 
 fn default_instant_limit() -> usize {
@@ -170,6 +176,18 @@ pub enum InstantItem {
         display_name: String,
         path: String,
         bundle_id: String,
+        score: f64,
+    },
+    /// A folder that holds indexed documents (directly or in subfolders).
+    Folder {
+        /// Absolute path on disk (as stored by the scanner, so it opens as-is).
+        path: String,
+        /// Folder name, Hangul NFC-normalized.
+        name: String,
+        /// Parent folder relative to the home folder (`~` for the home folder itself).
+        parent_path: String,
+        /// Number of indexed documents inside, including subfolders.
+        doc_count: i64,
         score: f64,
     },
     Document {

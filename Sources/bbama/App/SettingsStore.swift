@@ -77,6 +77,9 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var claudeBaseURL: String = ""
     var codexBaseURL: String = ""
 
+    /// Show folders (e.g. `02.위탁`) in launcher results next to documents and apps.
+    var searchFolders: Bool = true
+
     var hotkeyPreset: HotkeyPreset = .optionSpace
     var extraExcludedDirs: [String] = []
     var allowedExtensions: [String] = [
@@ -85,6 +88,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     /// Show byte-identical copies (Downloads/Desktop, `name (1).ext`) as one search row with "외 N곳".
     var collapseDuplicates: Bool = true
     var maxFileSizeMB: Int = 50
+    /// Launcher currency conversion with Hana Bank rates ("100 eur"). Off by default because it uses the network.
+    var currencyConversionEnabled: Bool = false
     var autoBuildCards: Bool = false
     var cardBatchSize: Int = 15
 
@@ -112,7 +117,9 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         allowedExtensions = field(.allowedExtensions, allowedExtensions)
         collapseDuplicates = field(.collapseDuplicates, collapseDuplicates)
         maxFileSizeMB = field(.maxFileSizeMB, maxFileSizeMB)
+        currencyConversionEnabled = field(.currencyConversionEnabled, currencyConversionEnabled)
         autoBuildCards = field(.autoBuildCards, autoBuildCards)
+        searchFolders = field(.searchFolders, searchFolders)
         cardBatchSize = field(.cardBatchSize, cardBatchSize)
     }
 
@@ -201,6 +208,7 @@ final class SettingsStore: ObservableObject {
             loaded.bunPath = ""
         }
         let bunPathChanged = loaded.bunPath != originalBunPath
+        FolderSearchPreference.isEnabled = loaded.searchFolders
         self.settings = loaded
         DuplicateCollapsePreference.set(loaded.collapseDuplicates)
         // didSet does not fire inside init, so persist load-time corrections explicitly.
@@ -247,6 +255,7 @@ final class SettingsStore: ObservableObject {
     }
 
     private func save() {
+        FolderSearchPreference.isEnabled = settings.searchFolders
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(settings) {

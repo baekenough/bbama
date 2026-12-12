@@ -258,6 +258,7 @@ struct LauncherView: View {
             switch item {
             case .calculator: return "계산기"
             case .app: return "애플리케이션"
+            case .folder: return "폴더"
             case .document:
                 return state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? "최근 문서"
@@ -705,6 +706,9 @@ private struct LauncherRowView: View {
                     .resizable()
                     .frame(width: 30, height: 30)
 
+            case .folder(let path, _, _, _, _):
+                FolderRowIcon(path: path, appScanner: appScanner)
+
             case .document(_, let path, _, _, _, _, _, _, _):
                 Image(nsImage: appScanner.icon(for: path))
                     .resizable()
@@ -744,6 +748,11 @@ private struct LauncherRowView: View {
 
             case .app(_, let displayName, _, _, _):
                 Text(displayName)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .lineLimit(1)
+
+            case .folder(_, let name, _, _, _):
+                Text(name)
                     .font(.system(size: 13.5, weight: .medium))
                     .lineLimit(1)
 
@@ -790,6 +799,21 @@ private struct LauncherRowView: View {
                 Text("Enter를 눌러 계산 결과 복사")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+
+            case .folder(_, _, let parentPath, let docCount, _):
+                HStack(spacing: 5) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                    Text(breadcrumb(parentPath))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text("· \(FolderRowText.docCountLabel(docCount))")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
 
             case .app(_, _, let path, _, _):
                 Text(path)
@@ -851,6 +875,15 @@ private struct LauncherRowView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.primary.opacity(0.06))
+                .clipShape(Capsule())
+
+        case .instant(.folder):
+            Text("폴더")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.blue)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.blue.opacity(0.12))
                 .clipShape(Capsule())
 
         case .instant(.calculator):

@@ -123,7 +123,7 @@ final class CoreBridge: @unchecked Sendable {
         let res = try await Task.detached(priority: .high) { [self] in
             let json = try self.encodeJSON(req)
             let ptr = json.withCString { bbama_instant_search(self.handle, $0) }
-            return try self.decodeCString(ptr, as: InstantSearchResponseDTO.self)
+            return try self.decodeCString(ptr, as: TolerantInstantSearchResponse.self).response
         }.value
         await DuplicateCopiesStore.shared.absorb(res)
         return res

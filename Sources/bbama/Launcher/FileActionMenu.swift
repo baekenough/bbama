@@ -66,7 +66,7 @@ final class FileActionMenuModel: ObservableObject {
 /// Overlay that draws the menu and owns its keyboard handling while the launcher is key.
 struct FileActionMenuOverlay: View {
     @ObservedObject var state: AppState
-    @StateObject private var model = FileActionMenuModel()
+    @ObservedObject var model: FileActionMenuModel
 
     var body: some View {
         ZStack {

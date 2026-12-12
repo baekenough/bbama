@@ -4,6 +4,7 @@ import SwiftUI
 struct LauncherView: View {
     @ObservedObject var state: AppState
     // ObservableObject instead of @State: the State macro plugin ships only with Xcode, and this build is CLT-only.
+    @StateObject private var fileActions = FileActionMenuModel()
     @StateObject private var fieldBridge = SearchFieldBridge()
 
     var body: some View {
@@ -49,7 +50,7 @@ struct LauncherView: View {
                 )
         )
         .background(ShortcutMonitorView(state: state))
-        .overlay(FileActionMenuOverlay(state: state))
+        .overlay(FileActionMenuOverlay(state: state, model: fileActions))
     }
 
     private var searchHeader: some View {
@@ -227,7 +228,7 @@ struct LauncherView: View {
                                 appScanner: state.appScanner
                             )
                             .contentShape(Rectangle())
-                            .launcherDragOut(path: row.filePath, state: state)
+                            .launcherDragOut(path: fileActions.isOpen ? nil : row.filePath)
                             .onTapGesture {
                                 state.selectedIndex = idx
                                 state.activateSelected(revealInFinder: NSEvent.modifierFlags.contains(.command))

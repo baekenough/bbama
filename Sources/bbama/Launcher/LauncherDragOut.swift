@@ -1,104 +1,87 @@
 import AppKit
 import SwiftUI
 
-/// Dragging a document or app row out of the launcher hands the real file to the drop target
-/// (KakaoTalk, Slack, Mail, Finder, ...), the same as dragging it from Finder with ⌥ held: a copy.
-///
-/// SwiftUI's `onDrag` offers `.move` for file URLs, so a drop on a Finder folder on the same volume
-/// would move the original out of its folder. The drag is therefore started through AppKit with a
-/// source that only offers `.copy`:
-/// - each row reports hover so the panel knows which file is under the mouse;
-/// - a local monitor turns a left-button drag of ≥ 4pt that started on such a row into an
-///   `NSDraggingSession` (window-background moving is switched off for that press);
-/// - while the session runs the launcher stays open even if it loses key status; after a drop the
-///   launcher closes, a cancelled drag leaves it open.
+/// SwiftUI's default file drag may offer a move on the same volume. Use an AppKit
+/// source to offer only copies and keep the launcher open through cancellation.
 @MainActor
 final class LauncherDragOut: NSObject, NSDraggingSource {
     static let shared = LauncherDragOut()
-
-    /// True from the moment a row drag starts until the session ends.
     private(set) var isActive = false
 
-    private var hoveredPath: String?
+    private let rows = NSHashTable<LauncherDragRow>.weakObjects()
+    private weak var pressWindow: LauncherPanel?
+    private weak var pressRow: LauncherDragRow?
     private var pressEvent: NSEvent?
     private var pressPath: String?
     private var restoreMovable: Bool?
-    private var monitor: Any?
-    var onDropped: (() -> Void)?
 
-    // MARK: - Pure helpers (unit tested)
-
-    /// Minimum pointer travel before a press on a row becomes a drag (clicks keep working).
     nonisolated static let dragThreshold: CGFloat = 4
 
     nonisolated static func exceedsThreshold(from start: NSPoint, to current: NSPoint) -> Bool {
         hypot(current.x - start.x, current.y - start.y) >= dragThreshold
     }
 
-    /// The file URL to put on the drag pasteboard, or nil when the indexed file no longer exists
-    /// (moved or deleted since it was indexed) so nothing misleading is dropped.
     nonisolated static func draggableURL(forPath path: String?, fileManager: FileManager = .default) -> URL? {
         guard let path, !path.isEmpty, fileManager.fileExists(atPath: path) else { return nil }
         return URL(fileURLWithPath: path)
     }
 
-    /// Operations offered to drop targets: copy only outside bbama (never move the original), none
-    /// inside the launcher (dropping back on it just cancels).
     nonisolated static func operationMask(for context: NSDraggingContext) -> NSDragOperation {
         context == .outsideApplication ? .copy : []
     }
 
-    /// The launcher closes after a drop that another app accepted.
     nonisolated static func shouldHideAfterDrag(operation: NSDragOperation) -> Bool {
-        !operation.isEmpty
+        operation.contains(.copy)
     }
 
-    // MARK: - Row hover
+    func register(_ row: LauncherDragRow) {
+        rows.add(row)
+    }
 
-    func hoverChanged(path: String?, inside: Bool) {
-        if inside {
-            hoveredPath = path
-        } else if hoveredPath == path {
-            hoveredPath = nil
+    /// A hover event can be stale or missing when the panel opens or results change.
+    /// Resolve the actual visible row in this window at mouse-down time.
+    func row(at point: NSPoint, in window: NSWindow) -> LauncherDragRow? {
+        var match: LauncherDragRow?
+        for row in rows.allObjects where row.window === window && !row.isHiddenOrHasHiddenAncestor {
+            guard row.visibleRect.contains(row.convert(point, from: nil)) else { continue }
+            // During animations two rows can overlap. Don't guess which file to send.
+            guard match == nil else { return nil }
+            match = row
         }
-        installMonitorIfNeeded()
+        return match
     }
 
-    // MARK: - Event monitor
-
-    private func installMonitorIfNeeded() {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
-            guard let self else { return event }
-            return self.handle(event)
-        }
-    }
-
-    private func handle(_ event: NSEvent) -> NSEvent? {
-        guard let window = event.window as? LauncherPanel else { return event }
+    /// Return true only for the gesture that starts a native file drag.
+    func consume(_ event: NSEvent, in window: LauncherPanel) -> Bool {
+        guard !isActive else { return false }
         switch event.type {
         case .leftMouseDown:
             endPress()
-            guard let path = hoveredPath, Self.draggableURL(forPath: path) != nil else { return event }
+            guard let row = row(at: event.locationInWindow, in: window),
+                  let path = row.path, Self.draggableURL(forPath: path) != nil else { return false }
+            pressWindow = window
+            pressRow = row
             pressEvent = event
             pressPath = path
-            // A press on a file row must not start moving the borderless panel instead of the file.
             restoreMovable = window.isMovableByWindowBackground
             window.isMovableByWindowBackground = false
-            return event
         case .leftMouseDragged:
-            guard !isActive, let press = pressEvent,
-                  Self.exceedsThreshold(from: press.locationInWindow, to: event.locationInWindow),
+            guard pressWindow === window, let press = pressEvent,
+                  Self.exceedsThreshold(from: press.locationInWindow, to: event.locationInWindow) else { return false }
+            guard let pressRow, pressRow.path == pressPath,
+                  row(at: press.locationInWindow, in: window) === pressRow,
                   let url = Self.draggableURL(forPath: pressPath),
-                  let view = window.contentView else { return event }
+                  let view = window.contentView else {
+                endPress()
+                return false
+            }
             startDrag(url: url, press: press, in: view)
-            return nil
+            return true
         case .leftMouseUp:
-            if !isActive { endPress() }
-            return event
-        default:
-            return event
+            endPress()
+        default: break
         }
+        return false
     }
 
     private func startDrag(url: URL, press: NSEvent, in view: NSView) {
@@ -112,16 +95,14 @@ final class LauncherDragOut: NSObject, NSDraggingSource {
         session.animatesToStartingPositionsOnCancelOrFail = true
     }
 
-    private func endPress() {
-        if let restoreMovable, let panel = NSApp.windows.first(where: { $0 is LauncherPanel }) {
-            panel.isMovableByWindowBackground = restoreMovable
-        }
+    func endPress() {
+        if let restoreMovable { pressWindow?.isMovableByWindowBackground = restoreMovable }
         restoreMovable = nil
+        pressWindow = nil
+        pressRow = nil
         pressEvent = nil
         pressPath = nil
     }
-
-    // MARK: - NSDraggingSource
 
     nonisolated func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         Self.operationMask(for: context)
@@ -129,41 +110,37 @@ final class LauncherDragOut: NSObject, NSDraggingSource {
 
     nonisolated func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         MainActor.assumeIsolated {
+            let panel = pressWindow
             isActive = false
             endPress()
+            guard let panel, panel.isVisible else { return }
             if Self.shouldHideAfterDrag(operation: operation) {
-                onDropped?()
-            } else if let panel = NSApp.windows.first(where: { $0 is LauncherPanel && $0.isVisible }), !panel.isKeyWindow {
+                panel.hidePanel()
+            } else if !panel.isKeyWindow {
                 panel.makeKeyAndOrderFront(nil)
             }
         }
     }
 }
 
-private struct LauncherDragOutModifier: ViewModifier {
-    let path: String?
-    let state: AppState
-
-    func body(content: Content) -> some View {
-        if path != nil {
-            content.onHover { inside in
-                let source = LauncherDragOut.shared
-                source.onDropped = { [weak state] in state?.onRequestHideLauncher?() }
-                source.hoverChanged(path: path, inside: inside)
-            }
-            .onDisappear {
-                // A row removed under a resting pointer never reports hover-out.
-                LauncherDragOut.shared.hoverChanged(path: path, inside: false)
-            }
-        } else {
-            content
-        }
+/// A background geometry marker. It never intercepts clicks or scrolling.
+final class LauncherDragRow: NSView {
+    var path: String?
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { LauncherDragOut.shared.register(self) }
     }
 }
 
+private struct DragRowMarker: NSViewRepresentable {
+    let path: String?
+    func makeNSView(context: Context) -> LauncherDragRow { LauncherDragRow() }
+    func updateNSView(_ view: LauncherDragRow, context: Context) { view.path = path }
+}
+
 extension View {
-    /// Lets the row be dragged out of the launcher as the file at `path` (no-op for rows without a file).
-    func launcherDragOut(path: String?, state: AppState) -> some View {
-        modifier(LauncherDragOutModifier(path: path, state: state))
+    func launcherDragOut(path: String?) -> some View {
+        background(DragRowMarker(path: path).allowsHitTesting(false))
     }
 }

@@ -145,10 +145,15 @@ actor IndexingCoordinator {
         }
         guard let mapped = candidate else { return nil }
 
-        for ex in settings.extraExcludedDirs where !ex.isEmpty {
-            let trimmed = ex.hasSuffix("/") ? String(ex.dropLast()) : ex
-            if mapped == trimmed || mapped.hasPrefix(trimmed + "/") { return nil }
-            if path == trimmed || path.hasPrefix(trimmed + "/") { return nil }
+        if !settings.extraExcludedDirs.isEmpty {
+            let names = [mapped, path, (mapped as NSString).resolvingSymlinksInPath]
+            for ex in settings.extraExcludedDirs where !ex.isEmpty {
+                let expanded = (ex as NSString).expandingTildeInPath
+                for prefix in [expanded, (expanded as NSString).resolvingSymlinksInPath] {
+                    let dir = prefix.hasSuffix("/") ? prefix : prefix + "/"
+                    if names.contains(where: { $0.hasPrefix(dir) }) { return nil }
+                }
+            }
         }
         let ext = URL(fileURLWithPath: mapped).pathExtension.lowercased()
         return allowedExts.contains(ext) ? mapped : nil
@@ -205,8 +210,15 @@ actor IndexingCoordinator {
         var placeholderQueue: [String] = []
         let nativeExts: Set<String> = ["md", "txt", "csv"]
 
+        let roots = Self.includedRoots(settings)
+        let allowed = Set(settings.allowedExtensions.map { $0.lowercased() })
         for path in batch {
+            // Scope or mount status may change during the debounce interval.
+            guard Self.indexPath(forEvent: path, homePath: homePath, settings: settings, allowedExts: allowed) == path else { continue }
             if !fm.fileExists(atPath: path) {
+                if roots.contains(where: { path.hasPrefix($0.path + "/") && !fm.isReadableFile(atPath: $0.path) }) {
+                    continue
+                }
                 _ = try? await core.deleteDocument(path: path)
                 continue
             }

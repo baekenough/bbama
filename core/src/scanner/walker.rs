@@ -91,7 +91,7 @@ pub fn placeholder_fingerprint(path: &Path, size: u64, mtime: f64) -> String {
 }
 
 /// Expands a leading `~` and drops empty entries.
-fn expand_root(raw: &str) -> Option<PathBuf> {
+pub(super) fn expand_root(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -100,7 +100,7 @@ fn expand_root(raw: &str) -> Option<PathBuf> {
         let home = std::env::var("HOME").ok()?;
         return Some(PathBuf::from(format!("{}{}", home, &trimmed[1..])));
     }
-    Some(PathBuf::from(trimmed.trim_end_matches('/')))
+    Some(PathBuf::from(trimmed))
 }
 
 fn path_has_prefix(path: &str, prefix: &str) -> bool {
@@ -149,14 +149,23 @@ pub fn scan_diff_with(
     let mut visited_dirs: HashSet<(u64, u64)> = HashSet::new();
     let mut walked_roots: Vec<String> = Vec::new();
 
+    let mut unavailable = Vec::<PathBuf>::new();
     for root in &roots {
-        let Ok(root_meta) = std::fs::metadata(root) else {
-            continue; // missing or unmounted root: keep its documents, just do not walk it
-        };
-        if !root_meta.is_dir() {
+        let root_str = root.to_string_lossy().trim_end_matches('/').to_string();
+        if filter.explicitly_excluded(root) {
+            walked_roots.push(root_str);
             continue;
         }
-        let root_str = root.to_string_lossy().trim_end_matches('/').to_string();
+        // Only the root may be a link. Resolve it once and compare descendants
+        // against both names without opening any cloud placeholder.
+        let Some(physical) = root.canonicalize().ok().filter(|p| p.is_dir()) else {
+            unavailable.push(root.clone());
+            continue;
+        };
+        if filter.explicitly_excluded(&physical) {
+            walked_roots.push(root_str);
+            continue;
+        }
 
         let walker = WalkDir::new(root)
             .follow_links(false)
@@ -169,6 +178,12 @@ pub fn scan_diff_with(
                 if !filter.should_descend_dir(entry.path(), entry.depth() == 0) {
                     return false;
                 }
+                if physical != *root {
+                    let Ok(relative) = entry.path().strip_prefix(root) else { return false };
+                    if filter.explicitly_excluded(&physical.join(relative)) {
+                        return false;
+                    }
+                }
                 match entry.metadata() {
                     Ok(meta) => visited_dirs.insert((meta.dev(), meta.ino())),
                     Err(_) => false,
@@ -176,7 +191,14 @@ pub fn scan_diff_with(
             });
 
         let mut root_walked = false;
-        for entry in walker.flatten() {
+        for result in walker {
+            let entry = match result {
+                Ok(entry) => entry,
+                Err(error) => {
+                    unavailable.push(error.path().unwrap_or(root).to_path_buf());
+                    continue;
+                }
+            };
             if entry.depth() == 0 {
                 root_walked = true;
             }
@@ -188,6 +210,7 @@ pub fn scan_diff_with(
                 continue;
             };
             let Ok(meta) = entry.metadata() else {
+                unavailable.push(path.to_path_buf());
                 continue;
             };
             let file_size = meta.len();
@@ -271,6 +294,13 @@ pub fn scan_diff_with(
         .keys()
         .filter(|p| !seen.contains(*p))
         .filter(|p| {
+            let path = Path::new(p);
+            if filter.explicitly_excluded(path) {
+                return true;
+            }
+            if unavailable.iter().any(|root| path.starts_with(root)) {
+                return false;
+            }
             let under_walked = walked_roots.iter().any(|r| path_has_prefix(p, r));
             let orphaned = !path_has_prefix(p, &primary_str)
                 && !configured.iter().any(|r| path_has_prefix(p, r));
@@ -390,6 +420,35 @@ mod tests {
         assert!(!files.iter().any(|f| f.contains("inner.md")));
         assert_eq!(diff.scanned_total, 2);
         fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn alias_exclusions_and_temporarily_unmounted_home_subroot() {
+        let home = tmp_root("cloud-alias");
+        let target = home.join("Library/CloudStorage/drive");
+        let link = home.join("OneDrive");
+        write(&target.join("secret/a.md"), "test");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let file = link.join("secret/a.md").to_string_lossy().into_owned();
+        let mut cfg = ScanConfig {
+            extra_included_dirs: vec![link.to_string_lossy().into_owned()],
+            ..ScanConfig::default()
+        };
+        let existing = HashMap::from([(file.clone(), (4, 0.0, "old".into(), "ok".into()))]);
+        for excluded in [&target, &target.join("secret"), &link] {
+            cfg.extra_excluded_dirs = vec![excluded.to_string_lossy().into_owned()];
+            let diff = scan_diff_with(&existing, &home, &cfg, &not_dataless);
+            assert_eq!(diff.scanned_total, 0);
+            assert_eq!(diff.deleted_paths, [file.clone()]);
+        }
+        cfg.extra_excluded_dirs.clear();
+        fs::rename(&target, home.join("Library/offline")).unwrap();
+        let diff = scan_diff_with(&existing, &home, &cfg, &not_dataless);
+        assert!(diff.deleted_paths.is_empty());
+        cfg.extra_included_dirs.clear();
+        let diff = scan_diff_with(&existing, &home, &cfg, &not_dataless);
+        assert_eq!(diff.deleted_paths, [file]);
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

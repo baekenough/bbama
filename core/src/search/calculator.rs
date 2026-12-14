@@ -1,5 +1,13 @@
 /// Lightweight arithmetic expression evaluator for Spotlight-style quick calculations.
 /// Supports +, -, *, /, %, ^, parentheses, commas in numbers, and unary +/-.
+/// Digits joined by at least two hyphens, nothing else, 8+ digits in total.
+fn looks_like_hyphenated_number(s: &str) -> bool {
+    let groups: Vec<&str> = s.split('-').collect();
+    groups.len() >= 3
+        && groups.iter().all(|g| !g.is_empty() && g.chars().all(|c| c.is_ascii_digit()))
+        && groups.iter().map(|g| g.len()).sum::<usize>() >= 8
+}
+
 pub fn evaluate_expression(input: &str) -> Option<String> {
     let trimmed = input.trim();
     if trimmed.is_empty() || trimmed.len() > 120 {
@@ -11,6 +19,11 @@ pub fn evaluate_expression(input: &str) -> Option<String> {
         .chars()
         .any(|c| matches!(c, '+' | '-' | '*' | '/' | '%' | '^' | '×' | '÷'));
     if !has_digit || !has_op {
+        return None;
+    }
+    // Hyphen-joined ID numbers (waybills 6894-1234-5678, phones 010-1234-5678, accounts, dates
+    // 2026-12-14) are not subtraction; showing "-18" on top of a pasted number is noise.
+    if looks_like_hyphenated_number(trimmed) {
         return None;
     }
 
@@ -225,5 +238,25 @@ fn format_with_commas(n: i64) -> String {
         format!("-{}", out)
     } else {
         out
+    }
+}
+
+#[cfg(test)]
+mod hyphenated_number_tests {
+    use super::evaluate_expression;
+
+    #[test]
+    fn id_numbers_are_not_subtraction() {
+        for q in ["6894-1234-5678", "010-1234-5678", "123-456-789012", "2026-12-14", "110-123-456789"] {
+            assert_eq!(evaluate_expression(q), None, "{q}");
+        }
+    }
+
+    #[test]
+    fn real_subtraction_still_works() {
+        assert_eq!(evaluate_expression("100-20-5").as_deref(), Some("75"));
+        assert_eq!(evaluate_expression("1000-250").as_deref(), Some("750"));
+        assert!(evaluate_expression("5000 - 1200 - 300").is_some());
+        assert!(evaluate_expression("1+1").is_some());
     }
 }

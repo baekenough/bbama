@@ -246,6 +246,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     /// Empty means "use the Bun bundled in the app" (falls back to a system Bun).
     var bunPath: String = ""
     var kordocWorkerPath: String = ""
+    /// Launcher tracking rows for waybill numbers ("택배 6894-1234-5678").
+    var parcelTracking = ParcelTrackingSettings()
     /// Alfred-style launcher web search keywords ("n 검색어" → 네이버).
     var webSearchKeywords: [WebSearchKeyword] = WebSearchKeyword.defaults
 
@@ -299,6 +301,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         codexCLIPath = field(.codexCLIPath, codexCLIPath)
         bunPath = field(.bunPath, bunPath)
         kordocWorkerPath = field(.kordocWorkerPath, kordocWorkerPath)
+        parcelTracking = field(.parcelTracking, parcelTracking)
         claudeSearchModel = field(.claudeSearchModel, claudeSearchModel)
         claudeCardModel = field(.claudeCardModel, claudeCardModel)
         codexSearchModel = field(.codexSearchModel, codexSearchModel)

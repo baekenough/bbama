@@ -232,8 +232,9 @@ struct BrowserBookmark: Hashable, Sendable, Identifiable {
 
     /// URL scheme we are willing to open (javascript: bookmarklets and browser-internal pages are skipped).
     static func isOpenable(_ url: String) -> Bool {
-        let lower = url.lowercased()
-        return lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("file://")
+        guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", let host = parsed.host, !host.isEmpty else { return false }
+        return true
     }
 }
 
@@ -613,6 +614,7 @@ final class BrowserBookmarkLibrary: @unchecked Sendable {
     private var historyCache: [String: Cached] = [:]
     private var lastStampCheck: Date?
     private var loading = false
+    private var notifyEvenIfUnchanged = false
     /// Settings from the most recent call; a queued background reload always uses these, not the ones it was started with.
     private var latestSettings = BrowserBookmarkSettings()
     private var pendingCallbacks: [@Sendable () -> Void] = []
@@ -632,10 +634,10 @@ final class BrowserBookmarkLibrary: @unchecked Sendable {
     func entries(settings: BrowserBookmarkSettings, now: Date = Date(),
                  onUpdate: (@Sendable () -> Void)? = nil) -> [BrowserBookmark] {
         lock.lock()
-        latestSettings = settings
-        let needsCheck = lastStampCheck.map { now.timeIntervalSince($0) >= stampCheckInterval } ?? true
+        let needsCheck = loading || settings != latestSettings
+            || (lastStampCheck.map { now.timeIntervalSince($0) >= stampCheckInterval } ?? true)
         var out: [BrowserBookmark] = []
-        for source in sources where settings.isSourceEnabled(source.id) {
+        for source in sources where settings.enabled && settings.isSourceEnabled(source.id) {
             out.append(contentsOf: bookmarkCache[source.id]?.entries ?? [])
             if settings.includeHistory { out.append(contentsOf: historyCache[source.id]?.entries ?? []) }
         }
@@ -661,21 +663,29 @@ final class BrowserBookmarkLibrary: @unchecked Sendable {
         lock.lock()
         lastStampCheck = now
         latestSettings = settings
+        notifyEvenIfUnchanged = notifyEvenIfUnchanged || alwaysNotify
         if let onUpdate { pendingCallbacks.append(onUpdate) }
         if loading { lock.unlock(); return }
         loading = true
         lock.unlock()
         queue.async { [self] in
             self.lock.lock()
-            let current = self.latestSettings
-            self.lock.unlock()
-            let changed = self.reloadOnQueue(settings: current, now: now)
-            self.lock.lock()
+            var changed = false
+            // Apply preferences changed during a read before notifying the UI.
+            while true {
+                let current = self.latestSettings
+                self.lock.unlock()
+                changed = self.reloadOnQueue(settings: current, now: now) || changed
+                self.lock.lock()
+                if current == self.latestSettings { break }
+            }
             self.loading = false
+            let notify = changed || self.notifyEvenIfUnchanged
+            self.notifyEvenIfUnchanged = false
             let callbacks = self.pendingCallbacks
             self.pendingCallbacks = []
             self.lock.unlock()
-            if changed || alwaysNotify {
+            if notify {
                 DispatchQueue.main.async { callbacks.forEach { $0() } }
             }
         }
@@ -691,6 +701,17 @@ final class BrowserBookmarkLibrary: @unchecked Sendable {
 
     private func reloadOnQueue(settings: BrowserBookmarkSettings, now: Date) -> Bool {
         lock.lock()
+        guard settings.enabled else {
+            let changed = !sources.isEmpty
+            sources = []
+            sourcesAt = nil
+            bookmarkCache = [:]
+            historyCache = [:]
+            lock.unlock()
+            return changed
+        }
+        bookmarkCache = bookmarkCache.filter { settings.isSourceEnabled($0.key) }
+        historyCache = historyCache.filter { settings.includeHistory && settings.isSourceEnabled($0.key) }
         let rediscover = sourcesAt.map { now.timeIntervalSince($0) > 300 } ?? true
         lock.unlock()
         var changed = false
@@ -711,6 +732,10 @@ final class BrowserBookmarkLibrary: @unchecked Sendable {
 
         for source in current where settings.isSourceEnabled(source.id) {
             // Bookmarks: re-read when the file's stamp changed.
+            lock.lock()
+            let stillEnabled = latestSettings.enabled && latestSettings.isSourceEnabled(source.id)
+            lock.unlock()
+            guard stillEnabled else { continue }
             let stamp = self.stamp(source.bookmarksPath)
             lock.lock(); let cached = bookmarkCache[source.id]; lock.unlock()
             if cached == nil || cached?.stamp != stamp {
@@ -733,8 +758,12 @@ final class BrowserBookmarkLibrary: @unchecked Sendable {
 
             // History: only when enabled, re-read when changed and the refresh interval has passed.
             guard settings.includeHistory, let historyPath = source.historyPath else { continue }
+            lock.lock()
+            let allowed = latestSettings.enabled && latestSettings.includeHistory && latestSettings.isSourceEnabled(source.id)
+            let hCached = historyCache[source.id]
+            lock.unlock()
+            guard allowed else { continue }
             let hStamp = self.stamp(historyPath)
-            lock.lock(); let hCached = historyCache[source.id]; lock.unlock()
             let due = hCached.map { $0.stamp != hStamp && now.timeIntervalSince($0.loadedAt) >= historyRefreshInterval } ?? true
             guard due else { continue }
             let hResult: Cached
@@ -748,11 +777,6 @@ final class BrowserBookmarkLibrary: @unchecked Sendable {
             }
             lock.lock(); historyCache[source.id] = hResult; lock.unlock()
             changed = true
-        }
-        if !settings.includeHistory {
-            lock.lock()
-            if !historyCache.isEmpty { historyCache = [:]; changed = true }
-            lock.unlock()
         }
         return changed
     }

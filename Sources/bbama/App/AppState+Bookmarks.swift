@@ -34,7 +34,7 @@ extension AppState {
 
     /// ↩ opens the bookmark in the browser it came from; ⌘↩ opens it in the default browser.
     func openBookmark(_ bookmark: BrowserBookmark, inDefaultBrowser: Bool) {
-        guard let url = URL(string: bookmark.url) else {
+        guard BrowserBookmark.isOpenable(bookmark.url), let url = URL(string: bookmark.url) else {
             aiStatusText = "주소를 열 수 없습니다"
             return
         }
@@ -51,7 +51,7 @@ extension AppState {
             aiStatusText = "주소를 열 수 없습니다"
             return
         }
-        addLog("\(bookmark.origin == .history ? "방문 기록" : "북마크") 열기: \(bookmark.displayTitle)")
+        addLog(bookmark.origin == .history ? "방문 기록 열기" : "북마크 열기")
         onRequestHideLauncher?()
     }
 

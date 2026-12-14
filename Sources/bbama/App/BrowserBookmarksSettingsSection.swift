@@ -1,9 +1,14 @@
 import SwiftUI
 
+@MainActor
+private final class BookmarkSettingsState: ObservableObject {
+    @Published var infos: [BrowserBookmarkLibrary.SourceInfo] = []
+}
+
 /// Settings → 인덱싱 → 「브라우저 북마크」.
 struct BrowserBookmarksSettingsSection: View {
     @ObservedObject var settingsStore: SettingsStore
-    @State private var infos: [BrowserBookmarkLibrary.SourceInfo] = []
+    @StateObject private var ui = BookmarkSettingsState()
 
     private var settings: Binding<BrowserBookmarkSettings> { $settingsStore.settings.browserBookmarks }
 
@@ -20,12 +25,12 @@ struct BrowserBookmarksSettingsSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            if infos.isEmpty {
+            if ui.infos.isEmpty && settingsStore.settings.browserBookmarks.enabled {
                 Text("북마크 파일을 찾는 중이거나, 지원하는 브라우저가 없습니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(infos) { info in
+                ForEach(ui.infos) { info in
                     Toggle(isOn: sourceBinding(info.source.id)) {
                         HStack(spacing: 6) {
                             Text(info.source.displayName)
@@ -43,9 +48,9 @@ struct BrowserBookmarksSettingsSection: View {
     }
 
     private func reload() {
-        infos = BrowserBookmarkLibrary.shared.sourceInfos()
+        ui.infos = BrowserBookmarkLibrary.shared.sourceInfos()
         BrowserBookmarkLibrary.shared.refresh(settings: settingsStore.settings.browserBookmarks, alwaysNotify: true) {
-            Task { @MainActor in infos = BrowserBookmarkLibrary.shared.sourceInfos() }
+            Task { @MainActor in ui.infos = BrowserBookmarkLibrary.shared.sourceInfos() }
         }
     }
 

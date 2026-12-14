@@ -195,6 +195,8 @@ private func testQueryRouting(in root: URL) async throws {
     }
     state.onQueryChanged("택배 6894-1234-5678")
     try await waitFor("parcel") { state.rows.first?.id == "web-search-parcel-cj" }
+    state.onQueryChanged("689412345678")
+    try await waitFor("bare waybill before AI") { state.rows.first?.id == "web-search-parcel-cj" }
     state.onQueryChanged("가나다라")
     try await waitFor("fallback") { state.rows.first?.id == "web-search-n" }
     state.onQueryChanged(".pdf")

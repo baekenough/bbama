@@ -150,12 +150,15 @@ pub fn instant_search(
                 *score >= 400.0 && !matches!(item, InstantItem::Calculator { .. } | InstantItem::Tool { .. })
             });
             let forced = hangul::typo::is_forced(query) || !strong_hit;
-            items.truncate(limit.saturating_sub(typo_rows.len()));
+            // Reserve a spot at the bottom unless it would displace the best strong match.
+            let keep = limit.saturating_sub(typo_rows.len()).max(usize::from(!forced));
+            items.truncate(keep);
             for (expression, result) in typo_rows {
                 let score = if forced { 2001.0 } else { 0.0 };
                 let row = (score, InstantItem::Tool { tool: "hangul_typo".into(), expression, result, score });
                 if forced { items.insert(0, row) } else { items.push(row) }
             }
+            items.truncate(limit);
         }
     }
 

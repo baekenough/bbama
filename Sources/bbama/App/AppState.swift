@@ -555,7 +555,7 @@ final class AppState: ObservableObject {
 
         case .command(let command):
             let option = NSEvent.modifierFlags.contains(.option)
-            runLauncherCommand(command, alternate: command.alternate != nil && option)
+            runLauncherCommand(command, alternate: command.alternate != nil && option, event: NSApp?.currentEvent)
 
         case .clipboard(let entry):
             // ↩ pastes into the previous app; ⌘↩ only copies.

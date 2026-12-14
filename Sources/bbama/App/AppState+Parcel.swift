@@ -1,7 +1,7 @@
 import Foundation
 
 extension AppState {
-    /// Adds carrier tracking rows for a waybill number: on top for `택배 <번호>`, below everything for a bare number.
+    /// Adds carrier tracking rows for a waybill number: on top for `택배 <번호>`, below local hits for a bare number.
     func withParcelRows(_ rows: [LauncherRow], for trimmed: String) -> [LauncherRow] {
         let settings = settingsStore.settings.parcelTracking
         guard let parsed = ParcelTracking.parse(trimmed, detectBare: settings.detectBareNumbers) else { return rows }
@@ -18,6 +18,10 @@ extension AppState {
             out.insert(contentsOf: parcelRows, at: index)
             return out
         }
-        return rows + parcelRows
+        // A pasted waybill should never default to submitting its number as an AI query.
+        var out = rows
+        let index = out.firstIndex { if case .aiTrigger = $0 { return true }; return false } ?? out.count
+        out.insert(contentsOf: parcelRows, at: index)
+        return out
     }
 }

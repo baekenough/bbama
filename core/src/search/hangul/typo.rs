@@ -517,6 +517,9 @@ mod tests {
         let items = run("dkssud");
         assert!(matches!(items.first(), Some(InstantItem::Document { .. })), "{items:?}");
         assert_eq!(items.last().and_then(calc).as_deref(), Some("안녕"));
+        let one: InstantSearchRequest = serde_json::from_str(r#"{"query":"dkssud","limit":1}"#).unwrap();
+        let best = crate::search::instant::instant_search(&db, &one).unwrap().items;
+        assert!(matches!(best.as_slice(), [InstantItem::Document { .. }]), "{best:?}");
         // Only a weak body-text hit (no filename match): the conversion is what was meant, so it goes first.
         let log = dir.join("logs_result.md");
         std::fs::write(&log, "# log\n\nkey dkssudgktpdy value\n").unwrap();

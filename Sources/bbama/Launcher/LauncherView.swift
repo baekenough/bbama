@@ -1172,7 +1172,7 @@ private struct ShortcutMonitorView: NSViewRepresentable {
                case .command(let command) = state.rows[state.selectedIndex], command.alternate != nil,
                let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.hasMarkedText(),
                editor.string == state.query {
-                state.runLauncherCommand(command, alternate: true)
+                state.runLauncherCommand(command, alternate: true, event: event)
                 return nil
             }
 

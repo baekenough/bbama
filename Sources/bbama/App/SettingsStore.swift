@@ -509,15 +509,5 @@ final class SettingsStore: ObservableObject {
         return searchPaths.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    var isLaunchAtLoginEnabled: Bool {
-        SMAppService.mainApp.status == .enabled
-    }
-
-    func setLaunchAtLogin(_ enabled: Bool) throws {
-        if enabled {
-            try SMAppService.mainApp.register()
-        } else {
-            try SMAppService.mainApp.unregister()
-        }
-    }
+    lazy var launchAtLogin = LaunchAtLogin(service: SMAppService.mainApp, defaults: .standard)
 }

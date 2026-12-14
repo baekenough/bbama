@@ -157,6 +157,15 @@ final class AppState: ObservableObject {
     }
 
     func bootstrap() {
+        // Only a packaged app can be a login item. Skip command-line development runs.
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            do {
+                try settingsStore.launchAtLogin.applyDefaultIfNeeded()
+            } catch {
+                addLog("로그인 시 자동 실행 등록 실패: \(error.localizedDescription)", isError: true)
+            }
+        }
+
         Task { [weak self] in
             guard let self else { return }
             await self.refreshStats()

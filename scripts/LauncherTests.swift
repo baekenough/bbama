@@ -1,6 +1,60 @@
 import AppKit
 import Carbon
 import Foundation
+import ServiceManagement
+
+private final class TestLoginItem: LoginItemService {
+    var status: SMAppService.Status = .notRegistered
+    var failRegistration = false
+
+    func register() throws {
+        precondition(status == .notRegistered)
+        if failRegistration { throw CocoaError(.fileWriteUnknown) }
+        status = .enabled
+    }
+
+    func unregister() throws {
+        precondition(status == .enabled)
+        status = .notRegistered
+    }
+}
+
+private func testLaunchAtLogin() throws {
+    let suite = "bbama.tests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let service = TestLoginItem()
+    let login = LaunchAtLogin(service: service, defaults: defaults)
+    try login.applyDefaultIfNeeded()
+    precondition(login.status == .enabled)
+    try login.setEnabled(false)
+    try LaunchAtLogin(service: service, defaults: defaults).applyDefaultIfNeeded()
+    precondition(login.status == .notRegistered)
+    try login.setEnabled(true)
+    precondition(login.status == .enabled)
+
+    // A later removal in System Settings must stick even if bbama started out registered.
+    for initial in [SMAppService.Status.enabled, .requiresApproval] {
+        defaults.removePersistentDomain(forName: suite)
+        service.status = initial
+        try login.applyDefaultIfNeeded()
+        precondition(login.status == initial)
+        service.status = .notRegistered
+        try login.applyDefaultIfNeeded()
+        precondition(login.status == .notRegistered)
+    }
+
+    // A transient failure must not consume the first-run default.
+    defaults.removePersistentDomain(forName: suite)
+    service.failRegistration = true
+    do {
+        try login.applyDefaultIfNeeded()
+        preconditionFailure("Expected login item registration to fail")
+    } catch CocoaError.fileWriteUnknown {}
+    service.failRegistration = false
+    try login.applyDefaultIfNeeded()
+    precondition(login.status == .enabled)
+}
 
 @MainActor
 private final class TestPasteboard: ClipboardPasteboard {
@@ -16,6 +70,7 @@ private final class TestPasteboard: ClipboardPasteboard {
 @main
 struct LauncherTests {
     @MainActor static func main() throws {
+        try testLaunchAtLogin()
         let text = "café".decomposedStringWithCanonicalMapping + " report"
         let hits = PreviewHighlighter.ranges(of: ["report"], in: text)
         precondition(hits.map { (text as NSString).substring(with: $0) } == ["report"])

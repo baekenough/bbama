@@ -100,7 +100,7 @@ Spotlight의 빠른 리듬을 깨지 않는 **2-Tier UX**를 채택한다.
   1. **일반 (General)**
      - 글로벌 단축키 녹화/변경 (`⌥Space`, `⌘Space` 등)
      - Spotlight `⌘Space` 해제 방법 1줄 가이드 및 시스템 설정 열기 버튼
-     - 로그인 시 자동 실행 (`SMAppService`)
+     - 로그인 시 자동 실행 (`SMAppService`, 기본값 켜짐). 앱이나 macOS 시스템 설정에서 끄면 이후 실행 시 다시 등록하지 않는다.
   2. **AI 엔진 (AI Provider)**
      - Provider 선택: `Claude Code (claude)` / `GPT Codex (codex)`
      - CLI 바이너리 경로 자동 감지 및 수동 지정

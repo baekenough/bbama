@@ -1,10 +1,11 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 // In the macOS 27 SDK the State property wrapper is a macro whose plugin ships only with Xcode; an ObservableObject keeps CLT-only builds working.
 @MainActor
 final class SettingsViewUIState: ObservableObject {
-    @Published var launchAtLogin: Bool = false
+    @Published var loginItemStatus: SMAppService.Status = .notRegistered
     @Published var connectionTestMessage: String? = nil
     @Published var isTestingConnection: Bool = false
     @Published var newExcludedDir: String = ""
@@ -50,8 +51,11 @@ struct SettingsView: View {
             recorder.cancel()
         }
         .onAppear {
-            ui.launchAtLogin = settingsStore.isLaunchAtLoginEnabled
+            ui.loginItemStatus = settingsStore.launchAtLogin.status
             Task { await state.refreshStats() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            ui.loginItemStatus = settingsStore.launchAtLogin.status
         }
     }
 
@@ -159,15 +163,28 @@ struct SettingsView: View {
             DuplicateCollapseSettingsSection(settings: $settingsStore.settings)
 
             Section("시작 옵션") {
-                Toggle("로그인 시 bbama 자동 실행", isOn: $ui.launchAtLogin)
-                    .onChange(of: ui.launchAtLogin) { _, enabled in
+                Toggle("로그인 시 bbama 자동 실행", isOn: Binding(
+                    get: { ui.loginItemStatus == .enabled },
+                    set: { enabled in
                         do {
-                            try settingsStore.setLaunchAtLogin(enabled)
+                            try settingsStore.launchAtLogin.setEnabled(enabled)
                         } catch {
                             state.addLog("자동 실행 설정 실패: \(error.localizedDescription)", isError: true)
-                            ui.launchAtLogin = settingsStore.isLaunchAtLoginEnabled
                         }
+                        ui.loginItemStatus = settingsStore.launchAtLogin.status
                     }
+                ))
+                .disabled(ui.loginItemStatus == .requiresApproval)
+
+                if ui.loginItemStatus == .requiresApproval {
+                    Text("시스템 설정의 로그인 항목에서 bbama를 허용해 주세요.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("로그인 항목 설정 열기") {
+                        SMAppService.openSystemSettingsLoginItems()
+                    }
+                    .controlSize(.small)
+                }
 
                 HStack {
                     Text("전체 폴더 스캔이 막힐 경우 macOS 전체 디스크 접근 권한을 허용하세요.")

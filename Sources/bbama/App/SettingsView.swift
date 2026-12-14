@@ -421,10 +421,10 @@ struct SettingsView: View {
     private var diagnosticsTab: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                metricCard(title: "인덱싱 문서", value: "\(state.stats.ok_documents)개", sub: "실패 \(state.stats.failed_documents)개", color: .blue)
-                metricCard(title: "AI 기억 카드", value: "\(state.stats.memory_card_count)개", sub: "대기 \(state.stats.pending_card_count)개", color: .purple)
-                metricCard(title: "캐시 절약", value: "\(state.stats.ai_cache_total_hits + state.stats.hash_card_reuses)회", sub: "검색 \(state.stats.ai_cache_total_hits) · 해시 \(state.stats.hash_card_reuses)", color: .green)
-                metricCard(title: "DB 크기", value: ByteCountFormatter.string(fromByteCount: Int64(state.stats.db_size_bytes), countStyle: .file), sub: "그래프 \(state.stats.graph_node_count)노드", color: .orange)
+                metricCard(title: "인덱싱 문서", value: "\(state.stats.ok_documents.groupedString)개", sub: "실패 \(state.stats.failed_documents.groupedString)개", color: .blue)
+                metricCard(title: "AI 기억 카드", value: "\(state.stats.memory_card_count.groupedString)개", sub: "대기 \(state.stats.pending_card_count.groupedString)개", color: .purple)
+                metricCard(title: "캐시 절약", value: "\((state.stats.ai_cache_total_hits + state.stats.hash_card_reuses).groupedString)회", sub: "검색 \(state.stats.ai_cache_total_hits.groupedString) · 해시 \(state.stats.hash_card_reuses.groupedString)", color: .green)
+                metricCard(title: "DB 크기", value: ByteCountFormatter.string(fromByteCount: Int64(state.stats.db_size_bytes), countStyle: .file), sub: "그래프 \(state.stats.graph_node_count.groupedString)노드", color: .orange)
             }
 
             HStack(spacing: 10) {

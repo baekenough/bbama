@@ -289,7 +289,7 @@ struct LauncherView: View {
                     .foregroundStyle(.secondary)
             }
             Text(ClipboardSearch.emptyStateText(query: state.query, enabled: state.clipboardHistory.isEnabled) ?? (state.query.isEmpty
-                 ? "문서 \(state.stats.ok_documents)개 인덱싱됨 · 기억 카드 \(state.stats.memory_card_count)개"
+                 ? "문서 \(state.stats.ok_documents.groupedString)개 인덱싱됨 · 기억 카드 \(state.stats.memory_card_count.groupedString)개"
                  : "Tab 또는 Enter로 \(state.settingsStore.settings.provider.shortName) 자연어 검색을 실행하세요"))
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -313,7 +313,7 @@ struct LauncherView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else {
-                    Text(String(format: "즉시 %.1fms · %@ · 문서 %d개", state.instantElapsedMs, state.settingsStore.settings.provider.shortName, state.stats.ok_documents))
+                    Text(String(format: "즉시 %.1fms · %@ · 문서 %@개", state.instantElapsedMs, state.settingsStore.settings.provider.shortName, state.stats.ok_documents.groupedString))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary.opacity(0.8))
                         .lineLimit(1)

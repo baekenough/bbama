@@ -103,6 +103,8 @@ struct InstantSearchRequestDTO: Codable, Sendable {
 
 enum InstantItemDTO: Decodable, Sendable, Identifiable {
     case calculator(expression: String, result: String, score: Double)
+    /// Calculator-like helper row with its own look (맞춤법, 글자 수, 한/영, 단위). ↩ copies `result`.
+    case tool(kind: InstantToolKind, expression: String, result: String, score: Double)
     case app(name: String, displayName: String, path: String, bundleId: String, score: Double)
     /// A folder holding indexed documents. `parentPath` is relative to home (`~` for the home folder).
     case folder(path: String, name: String, parentPath: String, docCount: Int, score: Double)
@@ -121,6 +123,7 @@ enum InstantItemDTO: Decodable, Sendable, Identifiable {
     var id: String {
         switch self {
         case .calculator(let expr, let res, _): return "calc:\(expr)=\(res)"
+        case .tool(let kind, let expr, let res, _): return "tool:\(kind.rawValue):\(expr)=\(res)"
         case .app(_, _, let path, _, _): return "app:\(path)"
         case .folder(let path, _, _, _, _): return "folder:\(path)"
         case .document(let docId, _, _, _, _, _, _, _, _): return "doc:\(docId)"
@@ -128,7 +131,7 @@ enum InstantItemDTO: Decodable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, expression, result, score
+        case kind, expression, result, score, tool
         case name, display_name, path, bundle_id
         case parent_path, doc_count
         case doc_id, filename, folder_path, ext, mtime, summary, snippet
@@ -144,6 +147,16 @@ enum InstantItemDTO: Decodable, Sendable, Identifiable {
                 result: try c.decode(String.self, forKey: .result),
                 score: try c.decode(Double.self, forKey: .score)
             )
+        case "tool":
+            let expression = try c.decode(String.self, forKey: .expression)
+            let result = try c.decode(String.self, forKey: .result)
+            let score = try c.decode(Double.self, forKey: .score)
+            let raw = (try? c.decodeIfPresent(String.self, forKey: .tool)) ?? nil
+            if let kind = raw.flatMap(InstantToolKind.init(rawValue:)) {
+                self = .tool(kind: kind, expression: expression, result: result, score: score)
+            } else {
+                self = .calculator(expression: expression, result: result, score: score)
+            }
         case "app":
             self = .app(
                 name: try c.decode(String.self, forKey: .name),

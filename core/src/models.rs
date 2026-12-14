@@ -186,6 +186,14 @@ pub enum InstantItem {
         result: String,
         score: f64,
     },
+    /// Calculator-like helper row with its own look in the launcher (`tool`: "hangul_typo",
+    /// "unit_convert", ...). Enter copies `result`; unknown `tool` values show as calculator rows.
+    Tool {
+        tool: String,
+        expression: String,
+        result: String,
+        score: f64,
+    },
     App {
         name: String,
         display_name: String,

@@ -26,7 +26,7 @@ enum LauncherRow: Identifiable {
         case .aiDocument(let doc): return doc.path
         case .instant(let item):
             switch item {
-            case .calculator: return nil
+            case .calculator, .tool: return nil
             case .app(_, _, let path, _, _): return path
             case .folder(let path, _, _, _, _): return path
             case .document(_, let path, _, _, _, _, _, _, _): return path
@@ -495,6 +495,12 @@ final class AppState: ObservableObject {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(result, forType: .string)
                 aiStatusText = "계산 결과 '\(result)' 복사됨"
+                onRequestHideLauncher?()
+
+            case .tool(let kind, _, let result, _):
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(result, forType: .string)
+                aiStatusText = kind.copiedStatus(result)
                 onRequestHideLauncher?()
 
             case .app(_, _, let path, _, _):

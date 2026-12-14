@@ -268,6 +268,7 @@ struct LauncherView: View {
         case .instant(let item):
             switch item {
             case .calculator: return "계산기"
+            case .tool(let kind, _, _, _): return kind.section
             case .app: return "애플리케이션"
             case .folder: return "폴더"
             case .document:
@@ -726,6 +727,16 @@ private struct LauncherRowView: View {
                         .foregroundStyle(.orange)
                 }
 
+            case .tool(let kind, _, _, _):
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(kind.tint.opacity(0.18))
+                        .frame(width: 30, height: 30)
+                    Image(systemName: kind.symbol)
+                        .font(.system(size: kind.symbolSize, weight: .semibold))
+                        .foregroundStyle(kind.tint)
+                }
+
             case .app(_, _, let path, _, _):
                 Image(nsImage: appScanner.icon(for: path))
                     .resizable()
@@ -779,6 +790,18 @@ private struct LauncherRowView: View {
                     Text(res)
                         .font(.system(size: 16, weight: .bold, design: .rounded))
                     Text("= \(expr)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+            case .tool(_, let expr, let res, _):
+                HStack(spacing: 8) {
+                    Text(res)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Text(expr)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -843,6 +866,11 @@ private struct LauncherRowView: View {
             switch item {
             case .calculator:
                 Text("Enter를 눌러 계산 결과 복사")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
+            case .tool(let kind, _, _, _):
+                Text(kind.hint)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
 
@@ -949,6 +977,15 @@ private struct LauncherRowView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.blue.opacity(0.12))
+                .clipShape(Capsule())
+
+        case .instant(.tool(let kind, _, _, _)):
+            Text(kind.badge)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(kind.tint)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(kind.tint.opacity(0.12))
                 .clipShape(Capsule())
 
         case .instant(.calculator):

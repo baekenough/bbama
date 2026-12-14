@@ -131,6 +131,22 @@ pub fn instant_search(
     items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     items.truncate(limit);
 
+    // 3b. 한/영 오타 변환 (dkssudgktpdy -> 안녕하세요, ㅗ디ㅣㅐ -> hello) as calculator rows (Enter copies).
+    //     Detected typos go below the ranked results so Enter keeps opening the best match;
+    //     `한영 …` / `ko …` asks for the conversion explicitly and puts it first.
+    if exts.is_empty() {
+        let typo_rows = hangul::typo::evaluate(query);
+        if !typo_rows.is_empty() {
+            let forced = hangul::typo::is_forced(query);
+            items.truncate(limit.saturating_sub(typo_rows.len()));
+            for (expression, result) in typo_rows {
+                let score = if forced { 2001.0 } else { 0.0 };
+                let row = (score, InstantItem::Calculator { expression, result, score });
+                if forced { items.insert(0, row) } else { items.push(row) }
+            }
+        }
+    }
+
     let final_items: Vec<InstantItem> = items.into_iter().map(|(_, item)| item).collect();
     let word_count = query.split_whitespace().count();
     let has_strong_doc_hit = final_items.iter().any(|it| match it {

@@ -17,7 +17,7 @@ A lightweight, native macOS menu-bar launcher that replaces Spotlight for everyd
 - **AI natural-language search** (`Tab` in the launcher; `⇧Tab` bypasses the cache): ranks candidates through the `claude` or `codex` CLI, with a local result cache. Optionally, a per-provider gateway base URL can be set in Settings (see [Usage](#usage)).
 - **AI memory cards**: batch-generated one-line summaries, tags, and entities per document, stored in a lightweight SQLite-based graph.
 - **Quick Look** preview (`⌘Y`), **reveal in Finder** (`⌘Enter`), **copy path** (`⌘C`).
-- **Settings window** with four tabs (General, AI engine, Indexing, Status/cache) and launch-at-login via `SMAppService`.
+- **Launch at login** is on by default. Change it in Settings → **일반** (General) → **시작 옵션** (Startup) → **로그인 시 bbama 자동 실행**. If macOS requires approval, click **로그인 항목 설정 열기** to open Login Items.
 - **Updater**: manual, checksum-verified in-app updates from GitHub releases (Settings → Update); no automatic checks.
 
 ## Architecture

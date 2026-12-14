@@ -38,7 +38,7 @@ struct SettingsView: View {
             ClipboardSettingsTab(settingsStore: settingsStore, monitor: state.clipboardHistory)
                 .tabItem { Label("클립보드", systemImage: "doc.on.clipboard") }
 
-            SnippetSettingsTab(settingsStore: settingsStore, center: SnippetCenter.shared)
+            SnippetSettingsTab(settings: $settingsStore.settings.snippets, center: SnippetCenter.shared)
                 .tabItem { Label("스니펫", systemImage: "text.insert") }
 
             diagnosticsTab

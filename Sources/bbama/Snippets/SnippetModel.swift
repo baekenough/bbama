@@ -3,7 +3,9 @@ import Foundation
 // Pure model + rules for snippets (no AppKit), so they can be unit-tested in isolation.
 // The AppKit side (storage, launcher paste-back, auto-expansion while typing) lives in SnippetCenter.swift.
 
-/// User settings for snippets. Off by default; the snippet texts themselves live in snippets.json, not settings.json.
+/// User settings for snippets. Looking snippets up in the launcher needs no switch (it works as soon as one
+/// snippet exists); only auto-expansion while typing in other apps is opt-in.
+/// The snippet texts themselves live in snippets.json, not settings.json.
 struct SnippetSettings: Codable, Equatable, Sendable {
     /// When the typed keyword is replaced during auto-expansion.
     enum Trigger: String, Codable, CaseIterable, Sendable {
@@ -13,7 +15,6 @@ struct SnippetSettings: Codable, Equatable, Sendable {
         case space
     }
 
-    var enabled: Bool = false
     /// Replace keywords typed in any app (needs Accessibility). Off until the user turns it on.
     var autoExpand: Bool = false
     var trigger: Trigger = .immediate
@@ -34,16 +35,31 @@ struct SnippetSettings: Codable, Equatable, Sendable {
         "org.keepassxc.keepassxc",
     ]
 
+    private enum CodingKeys: String, CodingKey {
+        /// Old master switch (read only): `false` there also kept auto-expansion off, so that stays off.
+        case enabled
+        case autoExpand, trigger, restoreClipboard, excludedBundleIDs
+    }
+
     init() {}
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = SnippetSettings()
-        enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? d.enabled
+        let oldSwitch = try? c.decodeIfPresent(Bool.self, forKey: .enabled)
         autoExpand = (try? c.decodeIfPresent(Bool.self, forKey: .autoExpand)) ?? d.autoExpand
+        if oldSwitch == false { autoExpand = false }
         trigger = (try? c.decodeIfPresent(Trigger.self, forKey: .trigger)) ?? d.trigger
         restoreClipboard = (try? c.decodeIfPresent(Bool.self, forKey: .restoreClipboard)) ?? d.restoreClipboard
         excludedBundleIDs = (try? c.decodeIfPresent([String].self, forKey: .excludedBundleIDs)) ?? d.excludedBundleIDs
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(autoExpand, forKey: .autoExpand)
+        try c.encode(trigger, forKey: .trigger)
+        try c.encode(restoreClipboard, forKey: .restoreClipboard)
+        try c.encode(excludedBundleIDs, forKey: .excludedBundleIDs)
     }
 }
 
@@ -111,6 +127,20 @@ struct SnippetLibrary: Codable, Equatable, Sendable {
         return try? e.encode(self)
     }
 
+    /// A snippet with neither keyword nor text (e.g. an "추가" press that was never filled in).
+    static func isBlank(_ s: Snippet) -> Bool {
+        s.keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && s.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Drops blank snippets; returns how many were removed.
+    @discardableResult
+    mutating func removeBlanks() -> Int {
+        let before = snippets.count
+        snippets.removeAll(where: SnippetLibrary.isBlank)
+        return before - snippets.count
+    }
+
     /// Appends imported snippets whose keyword is new (empty keywords are always added). Returns (added, skipped).
     mutating func merge(_ incoming: [Snippet]) -> (added: Int, skipped: Int) {
         var keys = Set(snippets.map { SnippetSearch.key($0.keyword) }.filter { !$0.isEmpty })
@@ -134,11 +164,13 @@ enum SnippetSearch {
     static let keywords = ["sn", "스니펫"]
 
     /// Search text for a snippet launcher query ("" lists everything); nil when the query is not a snippet query.
-    static func parse(_ query: String) -> String? {
+    /// `words: false` leaves `sn …` / `스니펫 …` to the normal search (used while no snippet exists yet).
+    static func parse(_ query: String, words: Bool = true) -> String? {
         let q = query.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
-        if q.hasPrefix(";") {
+        if q.hasPrefix(";") || q.hasPrefix("；") {
             return String(q.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        guard words else { return nil }
         for keyword in keywords {
             guard q.count >= keyword.count else { continue }
             let head = String(q.prefix(keyword.count))
@@ -199,20 +231,155 @@ enum SnippetSearch {
     }
 }
 
-/// A launcher row for snippets: a snippet, or a hint when nothing matches.
+/// A launcher row for snippets.
 struct SnippetMatch: Identifiable, Sendable {
-    let snippet: Snippet?
-    let hint: String?
+    enum Kind: Equatable, Sendable {
+        /// ↩ pastes it.
+        case snippet(Snippet)
+        /// `;새키워드` with no such snippet yet: ↩ saves the clipboard text under that keyword.
+        case create(keyword: String, text: String)
+        /// Opens Settings → 스니펫. `empty` = there is no snippet at all yet.
+        case openSettings(empty: Bool)
+    }
 
-    var id: String { snippet.map { $0.id.uuidString } ?? "hint" }
+    let kind: Kind
 
-    static func rows(for snippets: [Snippet], searchText: String, totalCount: Int) -> [SnippetMatch] {
+    var snippet: Snippet? {
+        if case .snippet(let s) = kind { return s }
+        return nil
+    }
+
+    var id: String {
+        switch kind {
+        case .snippet(let s): return s.id.uuidString
+        case .create(let keyword, _): return "create-\(keyword)"
+        case .openSettings: return "open-settings"
+        }
+    }
+
+    /// Matching snippets; then, when no snippet has exactly this keyword and the clipboard has text, a
+    /// "save the clipboard as `;키워드`" row; then (when nothing matched or for a bare `;`) "설정에서 추가…".
+    static func rows(for snippets: [Snippet], searchText: String, clipboardText: String?) -> [SnippetMatch] {
         let found = SnippetSearch.rank(snippets, text: searchText)
-        if !found.isEmpty { return found.map { SnippetMatch(snippet: $0, hint: nil) } }
-        let hint = totalCount == 0
-            ? "아직 스니펫이 없습니다 · 설정 → 스니펫에서 추가하세요"
-            : "‘\(searchText)’와(과) 맞는 스니펫이 없습니다"
-        return [SnippetMatch(snippet: nil, hint: hint)]
+        var rows = found.map { SnippetMatch(kind: .snippet($0)) }
+        if let create = createRow(for: searchText, snippets: snippets, clipboardText: clipboardText) {
+            rows.append(create)
+        }
+        if found.isEmpty || searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+            rows.append(SnippetMatch(kind: .openSettings(empty: snippets.isEmpty)))
+        }
+        return rows
+    }
+
+    static func createRow(for searchText: String, snippets: [Snippet], clipboardText: String?) -> SnippetMatch? {
+        guard let text = clipboardText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let keyword = SnippetKeyword.normalize(searchText)
+        guard SnippetDraft.problem(keyword: searchText, text: text, existing: snippets) == nil else { return nil }
+        return SnippetMatch(kind: .create(keyword: keyword, text: text))
+    }
+}
+
+// MARK: - Adding snippets (settings form, launcher, imports)
+
+enum SnippetKeyword {
+    /// What the user typed → the saved keyword: `acc` / `;acc` / ` 계좌 ` → `;acc` / `;계좌` (NFC, one leading `;`).
+    /// "" when nothing but `;` was typed.
+    static func normalize(_ raw: String) -> String {
+        var k = raw.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        if k.hasPrefix("；") { k = ";" + k.dropFirst() }        // full-width semicolon from some input methods
+        if !k.hasPrefix(";") { k = ";" + k }
+        return k == ";" ? "" : k
+    }
+}
+
+enum SnippetDraft {
+    enum Problem: Equatable {
+        case emptyKeyword
+        case emptyText
+        case whitespace
+        case duplicate(String)
+
+        var message: String {
+            switch self {
+            case .emptyKeyword: return "키워드를 넣어 주세요"
+            case .emptyText: return "넣을 내용을 적어 주세요"
+            case .whitespace: return "키워드에는 띄어쓰기를 넣을 수 없어요"
+            case .duplicate(let k): return "\(k) 키워드가 이미 있어요"
+            }
+        }
+    }
+
+    /// Why `keyword` + `text` cannot be added yet (nil = ready). `ignoring` skips the snippet being edited.
+    static func problem(keyword raw: String, text: String, existing: [Snippet], ignoring: UUID? = nil) -> Problem? {
+        let keyword = SnippetKeyword.normalize(raw)
+        if keyword.isEmpty { return .emptyKeyword }
+        if keyword.contains(where: \.isWhitespace) { return .whitespace }
+        let key = SnippetSearch.key(keyword)
+        if existing.contains(where: { $0.id != ignoring && SnippetSearch.key($0.keyword) == key }) {
+            return .duplicate(keyword)
+        }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .emptyText }
+        return nil
+    }
+
+    /// The live line under the keyword field.
+    static func keywordHint(_ raw: String, autoExpand: Bool) -> String? {
+        let keyword = SnippetKeyword.normalize(raw)
+        guard !keyword.isEmpty, !keyword.contains(where: \.isWhitespace) else { return nil }
+        if autoExpand && SnippetAutoExpand.isEligible(keyword) {
+            return "런처에서 \(keyword)로 불러오고, 어디서나 \(keyword)를 치면 바뀌어요"
+        }
+        return "런처에서 \(keyword)로 불러와요"
+    }
+}
+
+/// One-click starters under the add form: they fill keyword (+ text when it needs no personal value).
+struct SnippetStarter: Equatable, Sendable {
+    let title: String
+    let keyword: String
+    let text: String
+    /// Grey hint in the 내용 box.
+    let hint: String
+
+    static let all: [SnippetStarter] = [
+        SnippetStarter(title: "계좌번호", keyword: ";계좌", text: "", hint: "예: ○○은행 123-456-789012 예금주 홍길동"),
+        SnippetStarter(title: "주소", keyword: ";주소", text: "", hint: "예: 서울시 ○○구 ○○로 12, 3층 (우편번호 01234)"),
+        SnippetStarter(title: "사업자등록번호", keyword: ";사업자", text: "", hint: "예: 123-45-67890"),
+        SnippetStarter(title: "오늘 날짜", keyword: ";오늘", text: "{date:yyyy-MM-dd}", hint: "{date:yyyy-MM-dd} → 붙여넣을 때 오늘 날짜로 바뀌어요"),
+        SnippetStarter(title: "메일 서명", keyword: ";서명", text: "", hint: "예: 감사합니다.\n홍길동 드림 · 010-0000-0000"),
+    ]
+
+    /// Keyword to put in the form: the starter's, or `;계좌2`, `;계좌3`… when it is taken.
+    func freeKeyword(existing: [Snippet]) -> String {
+        let taken = Set(existing.map { SnippetSearch.key($0.keyword) })
+        if !taken.contains(SnippetSearch.key(keyword)) { return keyword }
+        var n = 2
+        while taken.contains(SnippetSearch.key(keyword + "\(n)")) { n += 1 }
+        return keyword + "\(n)"
+    }
+}
+
+/// macOS 텍스트 대치 (System Settings → 키보드 → 텍스트 대치) → snippets.
+enum TextReplacementImport {
+    /// New snippets for `pairs` (shortcut, phrase): keyword gets a leading `;`, blanks and keywords that already
+    /// exist (or repeat) are skipped.
+    static func snippets(from pairs: [(shortcut: String, phrase: String)], existing: [Snippet]) -> (new: [Snippet], skipped: Int) {
+        var taken = Set(existing.map { SnippetSearch.key($0.keyword) }.filter { !$0.isEmpty })
+        var out: [Snippet] = []
+        var skipped = 0
+        for pair in pairs {
+            let keyword = SnippetKeyword.normalize(pair.shortcut)
+            let key = SnippetSearch.key(keyword)
+            guard !keyword.isEmpty, !keyword.contains(where: \.isWhitespace),
+                  !pair.phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !taken.contains(key) else {
+                skipped += 1
+                continue
+            }
+            taken.insert(key)
+            out.append(Snippet(keyword: keyword, text: pair.phrase))
+        }
+        return (out, skipped)
     }
 }
 
@@ -392,7 +559,7 @@ enum SnippetAutoExpand {
 enum SnippetExpansionGate {
     static func allows(settings: SnippetSettings, accessibilityTrusted: Bool, secureInput: Bool,
                        frontBundleID: String?, ownBundleID: String?) -> Bool {
-        guard settings.enabled, settings.autoExpand, accessibilityTrusted, !secureInput else { return false }
+        guard settings.autoExpand, accessibilityTrusted, !secureInput else { return false }
         if let front = frontBundleID {
             if let own = ownBundleID, front == own { return false }
             if settings.excludedBundleIDs.contains(where: { $0.caseInsensitiveCompare(front) == .orderedSame }) {

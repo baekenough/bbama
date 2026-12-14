@@ -324,7 +324,7 @@ final class AppState: ObservableObject {
     }
 
     private func rebuildRows(for trimmed: String, instantItems: [InstantItemDTO], suggestAI: Bool) {
-        // ";계좌" / "sn 계좌" shows only snippets while they are turned on.
+        // ";계좌" (and "sn 계좌" once a snippet exists) shows only snippets.
         if let snippetRows = snippetRows(for: trimmed) {
             self.rows = snippetRows
             if selectedIndex >= rows.count { selectedIndex = 0 }

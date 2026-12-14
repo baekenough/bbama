@@ -4,8 +4,8 @@ import Combine
 import Foundation
 import os
 
-/// Owns the snippet list (snippets.json), pastes snippets from the launcher, and — when turned on and
-/// Accessibility is granted — replaces snippet keywords typed in other apps.
+/// Owns the snippet list (snippets.json), pastes snippets from the launcher, and — when auto-expansion is turned
+/// on and Accessibility is granted — replaces snippet keywords typed in other apps.
 /// Typed characters are kept only in a short in-memory buffer and are never logged or saved.
 @MainActor
 final class SnippetCenter: ObservableObject {
@@ -67,16 +67,10 @@ final class SnippetCenter: ObservableObject {
     func apply(_ newSettings: SnippetSettings) {
         settings = newSettings
         buffer.reset()
-        if newSettings.enabled {
-            loadIfNeeded()
-            startTrackingApps()
-        } else {
-            stopTrackingApps()
-        }
+        loadIfNeeded()
+        startTrackingApps()
         updateKeyMonitor()
     }
-
-    var isEnabled: Bool { settings.enabled }
 
     static var isAccessibilityTrusted: Bool { AXIsProcessTrusted() }
 
@@ -89,17 +83,39 @@ final class SnippetCenter: ObservableObject {
     func loadIfNeeded() {
         guard !loaded else { return }
         loaded = true
-        if let data = try? Data(contentsOf: storeURL), let lib = SnippetLibrary.decodeLenient(data) {
+        if let data = try? Data(contentsOf: storeURL), var lib = SnippetLibrary.decodeLenient(data) {
+            // Snippets with neither keyword nor text (an "추가" press never filled in) are dropped quietly.
+            let removed = lib.removeBlanks()
             snippets = lib.snippets
+            if removed > 0 { save() }
         }
     }
 
     @discardableResult
-    func add(_ snippet: Snippet = Snippet()) -> Snippet {
+    func add(_ snippet: Snippet) -> Snippet {
         loadIfNeeded()
         snippets.append(snippet)
         save()
         return snippet
+    }
+
+    /// Adds keyword + text from the settings form or the launcher (keyword gets its `;`). nil = not addable.
+    @discardableResult
+    func addDraft(keyword: String, text: String, name: String = "") -> Snippet? {
+        loadIfNeeded()
+        guard SnippetDraft.problem(keyword: keyword, text: text, existing: snippets) == nil else { return nil }
+        return add(Snippet(keyword: SnippetKeyword.normalize(keyword), name: name, text: text))
+    }
+
+    /// Imports macOS 텍스트 대치 entries (new keywords only).
+    func importTextReplacements(_ pairs: [(shortcut: String, phrase: String)]) -> (added: Int, skipped: Int) {
+        loadIfNeeded()
+        let result = TextReplacementImport.snippets(from: pairs, existing: snippets)
+        if !result.new.isEmpty {
+            snippets.append(contentsOf: result.new)
+            save()
+        }
+        return (result.new.count, result.skipped)
     }
 
     func update(_ snippet: Snippet) {
@@ -128,7 +144,9 @@ final class SnippetCenter: ObservableObject {
         loadIfNeeded()
         guard let incoming = SnippetLibrary.decodeLenient(data) else { return nil }
         var lib = SnippetLibrary(snippets: snippets)
-        let result = lib.merge(incoming.snippets)
+        var incomingLib = incoming
+        incomingLib.removeBlanks()
+        let result = lib.merge(incomingLib.snippets)
         snippets = lib.snippets
         save()
         return result
@@ -156,15 +174,25 @@ final class SnippetCenter: ObservableObject {
 
     // MARK: - Launcher
 
-    /// Rows for a `;…` / `sn …` launcher query, or nil when it is not a snippet query (or snippets are off).
+    /// Rows for a `;…` launcher query (also `sn …` / `스니펫 …` once a snippet exists), or nil when it is not one.
     func launcherMatches(for query: String) -> [SnippetMatch]? {
-        guard settings.enabled, let text = SnippetSearch.parse(query) else { return nil }
         loadIfNeeded()
-        return SnippetMatch.rows(for: snippets, searchText: text, totalCount: snippets.count)
+        guard let text = SnippetSearch.parse(query, words: !snippets.isEmpty) else { return nil }
+        return SnippetMatch.rows(for: snippets, searchText: text, clipboardText: Self.clipboardTextForNewSnippet())
     }
 
     func isLauncherQuery(_ query: String) -> Bool {
-        settings.enabled && SnippetSearch.parse(query) != nil
+        loadIfNeeded()
+        return SnippetSearch.parse(query, words: !snippets.isEmpty) != nil
+    }
+
+    /// Clipboard text offered for "save as snippet" — never a password manager's concealed copy.
+    private static func clipboardTextForNewSnippet() -> String? {
+        let pb = NSPasteboard.general
+        let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+        if pb.types?.contains(concealed) == true { return nil }
+        guard let text = pb.string(forType: .string), text.count <= 20_000 else { return nil }
+        return text
     }
 
     /// Puts the snippet on the clipboard and — with Accessibility — pastes it into the app that was in front
@@ -224,18 +252,10 @@ final class SnippetCenter: ObservableObject {
         }
     }
 
-    private func stopTrackingApps() {
-        if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
-        if let becomeActiveObserver { NotificationCenter.default.removeObserver(becomeActiveObserver) }
-        activationObserver = nil
-        becomeActiveObserver = nil
-        previousApp = nil
-    }
-
     // MARK: - Auto-expansion
 
     private func updateKeyMonitor() {
-        let want = settings.enabled && settings.autoExpand
+        let want = settings.autoExpand
         let trusted = Self.isAccessibilityTrusted
         if keyMonitor != nil && (!want || trusted != monitorInstalledTrusted) {
             NSEvent.removeMonitor(keyMonitor!)

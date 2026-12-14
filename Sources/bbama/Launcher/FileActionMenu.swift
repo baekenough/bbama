@@ -482,7 +482,8 @@ private struct FileActionKeyMonitor: NSViewRepresentable {
                 if FileActionKeys.isMenuToggle(keyCode: event.keyCode, flags: flags) {
                     opens = true
                 } else if let editor, editor.isFieldEditor {
-                    opens = FileActionKeys.rightArrowOpensMenu(
+                    // → on a folder row enters the folder instead (FolderBrowseKeyMonitor); ⌘K still opens the menu.
+                    opens = parent.state.selectedFolderPathForBrowse == nil && FileActionKeys.rightArrowOpensMenu(
                         keyCode: event.keyCode, flags: flags, selection: editor.selectedRange,
                         textLength: editor.string.utf16.count, hasMarkedText: composing)
                 } else {

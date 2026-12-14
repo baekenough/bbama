@@ -131,6 +131,26 @@ pub fn instant_search(
     items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     items.truncate(limit);
 
+    // 3b. 한/영 오타 변환 (dkssudgktpdy -> 안녕하세요, ㅗ디ㅣㅐ -> hello) as 「한/영 변환」 rows (Enter copies).
+    //     Detected typos go below a strong match (score >= 400) so Enter keeps opening it; with only
+    //     weak matches (a stray content hit) the conversion is what the user meant and goes first.
+    //     `한영 …` / `ko …` asks for the conversion explicitly and always puts it first.
+    if exts.is_empty() {
+        let typo_rows = hangul::typo::evaluate(query);
+        if !typo_rows.is_empty() {
+            let strong_hit = items.iter().any(|(score, item)| {
+                *score >= 400.0 && !matches!(item, InstantItem::Calculator { .. } | InstantItem::Tool { .. })
+            });
+            let forced = hangul::typo::is_forced(query) || !strong_hit;
+            items.truncate(limit.saturating_sub(typo_rows.len()));
+            for (expression, result) in typo_rows {
+                let score = if forced { 2001.0 } else { 0.0 };
+                let row = (score, InstantItem::Tool { tool: "hangul_typo".into(), expression, result, score });
+                if forced { items.insert(0, row) } else { items.push(row) }
+            }
+        }
+    }
+
     let final_items: Vec<InstantItem> = items.into_iter().map(|(_, item)| item).collect();
     let word_count = query.split_whitespace().count();
     let has_strong_doc_hit = final_items.iter().any(|it| match it {

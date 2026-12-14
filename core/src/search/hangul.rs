@@ -193,3 +193,6 @@ fn subsequence_score(q: &[char], t: &[char]) -> Option<f64> {
     }
     None
 }
+
+/// 한/영 오타 변환 (dkssud -> 안녕, ㅗ디ㅣㅐ -> hello) for the launcher.
+pub mod typo;

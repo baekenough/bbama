@@ -85,7 +85,7 @@ extension AppState {
         let target = DuplicateMenuTarget()
         let menu = NSMenu(title: "다른 위치")
         menu.autoenablesItems = false
-        let header = NSMenuItem(title: "같은 내용 \(entries.count)곳 · ⌥ 누르면 Finder에서 보기", action: nil, keyEquivalent: "")
+        let header = NSMenuItem(title: "같은 내용 \(entries.count.groupedString)곳 · ⌥ 누르면 Finder에서 보기", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
         for (i, entry) in entries.enumerated() {

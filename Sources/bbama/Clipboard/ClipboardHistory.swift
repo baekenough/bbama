@@ -264,7 +264,7 @@ enum ClipboardSearch {
         case .files:
             let names = entry.files.map { ($0 as NSString).lastPathComponent }
             guard let first = names.first else { return "" }
-            return names.count == 1 ? first : "\(first) 외 \(names.count - 1)개"
+            return names.count == 1 ? first : "\(first) 외 \((names.count - 1).groupedString)개"
         }
     }
 
@@ -276,10 +276,10 @@ enum ClipboardSearch {
         switch entry.kind {
         case .text:
             let lines = entry.text.split(whereSeparator: \.isNewline).count
-            let count = NumberFormatter.localizedString(from: NSNumber(value: entry.text.count), number: .decimal)
-            parts.append(lines > 1 ? "\(count)자 · \(lines)줄" : "\(count)자")
+            let count = entry.text.count
+            parts.append(lines > 1 ? "\(count.groupedString)자 · \(lines.groupedString)줄" : "\(count.groupedString)자")
         case .files:
-            parts.append(entry.files.count == 1 ? "파일" : "파일 \(entry.files.count)개")
+            parts.append(entry.files.count == 1 ? "파일" : "파일 \(entry.files.count.groupedString)개")
         }
         return parts.joined(separator: " · ")
     }

@@ -27,7 +27,7 @@ struct ClipboardSettingsTab: View {
 
                 Picker("최대 개수", selection: clip.maxItems) {
                     ForEach(ClipboardHistorySettings.maxItemsChoices, id: \.self) { n in
-                        Text("\(n)개").tag(n)
+                        Text("\(n.groupedString)개").tag(n)
                     }
                 }
                 Picker("보관 기간", selection: clip.maxAgeDays) {
@@ -38,7 +38,7 @@ struct ClipboardSettingsTab: View {
                 Toggle("Finder에서 복사한 파일도 기록 (경로만 저장)", isOn: clip.recordFiles)
 
                 HStack {
-                    Text("저장된 기록 \(monitor.entryCount)개")
+                    Text("저장된 기록 \(monitor.entryCount.groupedString)개")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()

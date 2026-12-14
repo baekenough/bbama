@@ -19,6 +19,19 @@ private final class TestLoginItem: LoginItemService {
     }
 }
 
+private func testGroupedCounts() {
+    let cases: [(Int64, String)] = [
+        (0, "0"), (7, "7"), (999, "999"), (1_000, "1,000"), (11_733, "11,733"), (123_456, "123,456"),
+        (1_234_567, "1,234,567"), (-1_234, "-1,234"), (.max, "9,223,372,036,854,775,807"),
+        (.min, "-9,223,372,036,854,775,808"),
+    ]
+    for (value, expected) in cases {
+        precondition(value.groupedString == expected, "\(value) -> \(value.groupedString)")
+    }
+    precondition(Int(1_308).groupedString == "1,308")
+    precondition(String(format: "문서 %@개", Int64(11_733).groupedString) == "문서 11,733개")
+}
+
 private func testLaunchAtLogin() throws {
     let suite = "bbama.tests.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
@@ -71,6 +84,7 @@ private final class TestPasteboard: ClipboardPasteboard {
 struct LauncherTests {
     @MainActor static func main() throws {
         try testLaunchAtLogin()
+        testGroupedCounts()
         let text = "café".decomposedStringWithCanonicalMapping + " report"
         let hits = PreviewHighlighter.ranges(of: ["report"], in: text)
         precondition(hits.map { (text as NSString).substring(with: $0) } == ["report"])

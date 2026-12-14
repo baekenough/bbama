@@ -42,7 +42,7 @@ actor MemoryCardBuilder {
                     break
                 }
                 batchIndex += 1
-                onProgress("AI 기억 카드 생성 중 (배치 #\(batchIndex), \(batch.count)개 · \(settings.provider.shortName))…")
+                onProgress("AI 기억 카드 생성 중 (배치 #\(batchIndex.groupedString), \(batch.count.groupedString)개 · \(settings.provider.shortName))…")
 
                 let userPrompt = AIPromptLibrary.buildMemoryCardUserPrompt(
                     batch: batch,
@@ -76,16 +76,16 @@ actor MemoryCardBuilder {
                 }
             } catch {
                 onProgress("기억 카드 오류")
-                return "기억 카드 생성 중단 (\(totalSaved)개 완료): \(error.localizedDescription)"
+                return "기억 카드 생성 중단 (\(totalSaved.groupedString)개 완료): \(error.localizedDescription)"
             }
         }
 
         onProgress("유휴 상태")
         if cancelRequested {
-            return "기억 카드 생성 취소됨 (\(totalSaved)개 완료)"
+            return "기억 카드 생성 취소됨 (\(totalSaved.groupedString)개 완료)"
         }
         return totalSaved == 0
             ? "모든 문서의 기억 카드가 최신 상태입니다."
-            : "기억 카드 \(totalSaved)개 생성 완료 (\(batchIndex)회 호출)"
+            : "기억 카드 \(totalSaved.groupedString)개 생성 완료 (\(batchIndex.groupedString)회 호출)"
     }
 }

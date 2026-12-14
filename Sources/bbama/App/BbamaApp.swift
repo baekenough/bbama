@@ -188,8 +188,8 @@ private struct MenuBarPopoverView: View {
             // 3-Column Mini Stat Cards
             HStack(spacing: 6) {
                 statTile(title: "문서", value: state.stats.ok_documents.groupedString, accent: .blue)
-                statTile(title: "기억 카드", value: "\(state.stats.memory_card_count)", accent: .purple)
-                statTile(title: "캐시 절약", value: "\(state.stats.ai_cache_total_hits + state.stats.hash_card_reuses)", accent: .green)
+                statTile(title: "기억 카드", value: state.stats.memory_card_count.groupedString, accent: .purple)
+                statTile(title: "캐시 절약", value: (state.stats.ai_cache_total_hits + state.stats.hash_card_reuses).groupedString, accent: .green)
             }
 
             Divider().opacity(0.4)

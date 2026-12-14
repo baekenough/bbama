@@ -337,6 +337,7 @@ struct LauncherView: View {
                     keyHint("↩", "열기")
                     keyHint("⌘↩", "폴더")
                     keyHint("⌘Y", "미리보기")
+                    keyHint("⌘L", "크게")
                     keyHint("Tab", "AI")
                     keyHint("⇧Tab", "강제")
                 }
@@ -1107,6 +1108,13 @@ private struct ShortcutMonitorView: NSViewRepresentable {
                 switch event.keyCode {
                 case 16: // Cmd+Y -> Quick Look / text preview; Shift+Cmd+Y -> text preview for any indexed doc
                     state.quickLookSelected(forceText: flags.contains(.shift))
+                    return nil
+                case 37 where !flags.contains(.option) && !flags.contains(.control):
+                    // Cmd+L -> 크게 보기 (selection / selected row / query); Shift+Cmd+L -> the whole query
+                    if (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true { return event }
+                    let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+                    let selection = editor.flatMap { $0.selectedRange.length > 0 ? ($0.string as NSString).substring(with: $0.selectedRange) : nil }
+                    state.showLargeType(selection: selection, queryOnly: flags.contains(.shift))
                     return nil
                 case 8: // Cmd+C -> Copy path when no text selected in search field
                     if let editor = NSApp.keyWindow?.firstResponder as? NSTextView,

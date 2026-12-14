@@ -116,6 +116,10 @@ struct FileActionMenuOverlay: View {
             NSPasteboard.general.setString(target.path, forType: .string)
             state.aiStatusText = "경로 복사됨"
             closeAndRefocus()
+        case .largeType:
+            model.close()
+            state.onRequestHideLauncher?()
+            LargeTypeController.shared.show(target.displayName)
         case .rename:
             model.renameText = FileRename.split(target.displayName).base
             model.renameError = nil

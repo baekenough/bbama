@@ -278,6 +278,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     ]
     /// Show byte-identical copies (Downloads/Desktop, `name (1).ext`) as one search row with "외 N곳".
     var collapseDuplicates: Bool = true
+    /// Launcher command switches (Settings → 일반 → 런처 명령), keyed by `LauncherCommandToggle.key`. Missing = default.
+    var launcherCommands: [String: Bool] = [:]
     var maxFileSizeMB: Int = 50
     /// Launcher currency conversion with Hana Bank rates ("100 eur"). Off by default because it uses the network.
     var currencyConversionEnabled: Bool = false
@@ -322,6 +324,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         disabledDefaultExcludes = field(.disabledDefaultExcludes, disabledDefaultExcludes)
         allowedExtensions = field(.allowedExtensions, allowedExtensions)
         collapseDuplicates = field(.collapseDuplicates, collapseDuplicates)
+        launcherCommands = field(.launcherCommands, launcherCommands)
         maxFileSizeMB = field(.maxFileSizeMB, maxFileSizeMB)
         currencyConversionEnabled = field(.currencyConversionEnabled, currencyConversionEnabled)
         autoBuildCards = field(.autoBuildCards, autoBuildCards)

@@ -5,6 +5,8 @@ import os
 
 enum LauncherRow: Identifiable {
     case aiTrigger(query: String, providerLabel: String)
+    /// Actionable row from a launcher command provider (system command, running app, Shortcut).
+    case command(LauncherCommand)
     case aiDocument(RankedAIDocument)
     case clipboard(ClipboardEntry)
     case instant(InstantItemDTO)
@@ -13,6 +15,7 @@ enum LauncherRow: Identifiable {
     var id: String {
         switch self {
         case .aiTrigger: return "ai-trigger"
+        case .command(let command): return "command-\(command.id)"
         case .webSearch(let match): return "web-search-\(match.keyword)"
         case .aiDocument(let doc): return doc.id
         case .instant(let item): return item.id
@@ -23,6 +26,7 @@ enum LauncherRow: Identifiable {
     var filePath: String? {
         switch self {
         case .aiTrigger, .webSearch: return nil
+        case .command: return nil
         case .aiDocument(let doc): return doc.path
         case .instant(let item):
             switch item {
@@ -383,6 +387,7 @@ final class AppState: ObservableObject {
         } else {
             nextRows.append(contentsOf: instantRows)
         }
+        nextRows = withCommandRows(nextRows, for: trimmed)
         nextRows = withCurrencyRows(nextRows, for: trimmed)
         nextRows = withParcelRows(nextRows, for: trimmed)
 
@@ -487,6 +492,9 @@ final class AppState: ObservableObject {
         switch row {
         case .aiTrigger:
             triggerAISearch(bypassCache: false)
+
+        case .command(let command):
+            runLauncherCommand(command)
 
         case .clipboard(let entry):
             // ↩ pastes into the previous app; ⌘↩ only copies.

@@ -262,6 +262,7 @@ struct LauncherView: View {
     private func sectionCategory(for row: LauncherRow) -> String? {
         switch row {
         case .aiTrigger: return nil
+        case .command(let command): return command.section
         case .clipboard: return "클립보드 기록"
         case .aiDocument: return "AI 자연어 추천"
         case .webSearch: return "웹 검색"
@@ -708,6 +709,9 @@ private struct LauncherRowView: View {
                     .foregroundStyle(LinearGradient(colors: [.purple, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
             }
 
+        case .command(let command):
+            LauncherCommandRowViews.icon(command, fileIcon: { appScanner.icon(for: $0) })
+
         case .clipboard(let entry):
             ClipboardRowViews.icon(entry, appScanner: appScanner)
 
@@ -772,6 +776,9 @@ private struct LauncherRowView: View {
             Text("\(provider)로 내 문서에서 찾기: \"\(displayQuery)\"")
                 .font(.system(size: 13.5, weight: .semibold))
                 .lineLimit(1)
+
+        case .command(let command):
+            LauncherCommandRowViews.title(command)
 
         case .clipboard(let entry):
             ClipboardRowViews.title(entry)
@@ -842,6 +849,9 @@ private struct LauncherRowView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+
+        case .command(let command):
+            LauncherCommandDetailLine(command: command, isSelected: isSelected)
 
         case .clipboard(let entry):
             ClipboardRowViews.detail(entry)
@@ -943,6 +953,9 @@ private struct LauncherRowView: View {
                 .padding(.vertical, 3)
                 .background(Color.purple.opacity(0.14))
                 .clipShape(Capsule())
+
+        case .command(let command):
+            LauncherCommandRowViews.badge(command)
 
         case .clipboard:
             ClipboardRowViews.badge(pasteOnEnter: ClipboardMonitor.pasteOnEnterForBadge)

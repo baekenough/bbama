@@ -161,6 +161,7 @@ struct SettingsView: View {
 
             // Opt-in currency conversion (uses the network only while it is on).
             CurrencySettingsSection(settingsStore: settingsStore)
+            LauncherCommandSettingsSection(settings: $settingsStore.settings)
 
             DuplicateCollapseSettingsSection(settings: $settingsStore.settings)
 

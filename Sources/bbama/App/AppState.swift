@@ -422,12 +422,12 @@ final class AppState: ObservableObject {
 
                 let secStr = outcome.fromCache
                     ? String(format: "캐시 히트 %.1fms", outcome.elapsedMs)
-                    : String(format: "%@ %.1f초 (%d건 검토)", settings.provider.shortName, outcome.elapsedMs / 1000.0, outcome.candidateCount)
+                    : String(format: "%@ %.1f초 (%@건 검토)", settings.provider.shortName, outcome.elapsedMs / 1000.0, outcome.candidateCount.groupedString)
                 self.aiStatusText = outcome.documents.isEmpty
                     ? "일치하는 문서를 찾지 못했습니다 (\(secStr))"
                     : secStr
 
-                self.addLog("AI 검색 '\(trimmed)' → \(outcome.documents.count)건 (\(secStr))")
+                self.addLog("AI 검색 '\(trimmed)' → \(outcome.documents.count.groupedString)건 (\(secStr))")
 
                 // Immediately place AI results at the very top of rows without waiting on another instant search!
                 self.rebuildRows(for: trimmed, instantItems: self.lastInstantItems, suggestAI: false)

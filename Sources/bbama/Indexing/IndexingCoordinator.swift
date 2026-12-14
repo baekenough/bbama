@@ -235,7 +235,7 @@ actor IndexingCoordinator {
         }
 
         if !nativeQueue.isEmpty || !kordocQueue.isEmpty || !placeholderQueue.isEmpty {
-            onStatusChange?("변경된 문서 \(nativeQueue.count + kordocQueue.count + placeholderQueue.count)개 인덱싱 중…")
+            onStatusChange?("변경된 문서 \((nativeQueue.count + kordocQueue.count + placeholderQueue.count).groupedString)개 인덱싱 중…")
             await processQueues(nativeFiles: nativeQueue, kordocFiles: kordocQueue, placeholderFiles: placeholderQueue, settings: settings)
             onStatusChange?("유휴 상태")
             onStatsChanged?()
@@ -260,15 +260,15 @@ actor IndexingCoordinator {
             if totalToParse == 0 {
                 onStatusChange?("유휴 상태")
                 onStatsChanged?()
-                return "변경 없음 (총 \(diff.scanned_total)개 문서 최신)"
+                return "변경 없음 (총 \(diff.scanned_total.groupedString)개 문서 최신)"
             }
 
-            onStatusChange?("문서 \(totalToParse)개 파싱 중…")
+            onStatusChange?("문서 \(totalToParse.groupedString)개 파싱 중…")
             await processQueues(nativeFiles: diff.native_files, kordocFiles: diff.kordoc_files, placeholderFiles: placeholders, settings: settings)
             onStatusChange?("유휴 상태")
             onStatsChanged?()
-            let cloudNote = placeholders.isEmpty ? "" : " (온라인 전용 \(placeholders.count)개는 파일명만)"
-            return "스캔 완료: 신규/변경 \(totalToParse)개\(cloudNote), 삭제 \(diff.deleted_paths.count)개"
+            let cloudNote = placeholders.isEmpty ? "" : " (온라인 전용 \(placeholders.count.groupedString)개는 파일명만)"
+            return "스캔 완료: 신규/변경 \(totalToParse.groupedString)개\(cloudNote), 삭제 \(diff.deleted_paths.count.groupedString)개"
         } catch {
             onStatusChange?("스캔 오류")
             return "스캔 실패: \(error.localizedDescription)"
@@ -320,7 +320,7 @@ actor IndexingCoordinator {
                     idx = end
                     continue
                 }
-                onStatusChange?("문서 파싱 중 (\(idx + 1)~\(end)/\(kordocFiles.count))…")
+                onStatusChange?("문서 파싱 중 (\((idx + 1).groupedString)~\(end.groupedString)/\(kordocFiles.count.groupedString))…")
 
                 do {
                     let results = try await runner.parseBatch(files: chunk)
@@ -373,7 +373,7 @@ actor IndexingCoordinator {
                 ))
             }
             if i % 100 == 99 {
-                onStatusChange?("텍스트 색인 중 (\(i + 1)/\(nativeFiles.count))…")
+                onStatusChange?("텍스트 색인 중 (\((i + 1).groupedString)/\(nativeFiles.count.groupedString))…")
                 onStatsChanged?()
             }
         }

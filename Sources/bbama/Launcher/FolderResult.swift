@@ -5,10 +5,7 @@ import SwiftUI
 enum FolderRowText {
     /// `문서 2,163개`
     static func docCountLabel(_ count: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        let n = formatter.string(from: NSNumber(value: max(0, count))) ?? "\(max(0, count))"
-        return "문서 \(n)개"
+        "문서 \(max(0, count).groupedString)개"
     }
 }
 

@@ -77,16 +77,16 @@ enum DuplicateCopies {
     }
 
     static func badgeText(count: Int) -> String {
-        "외 \(count)곳"
+        "외 \(count.groupedString)곳"
     }
 
     /// Tooltip: one line per other location (folder breadcrumb / file name when it differs).
     static func tooltip(shownFilename: String, copies: [DuplicateCopyDTO], total: Int) -> String {
-        var lines = ["같은 내용의 파일이 \(total)곳 더 있어요 (⌥↩로 골라 열기)"]
+        var lines = ["같은 내용의 파일이 \(total.groupedString)곳 더 있어요 (⌥↩로 골라 열기)"]
         for c in copies.prefix(8) {
             lines.append("• " + locationLabel(c, shownFilename: shownFilename))
         }
-        if total > 8 { lines.append("… 외 \(total - 8)곳") }
+        if total > 8 { lines.append("… 외 \((total - 8).groupedString)곳") }
         return lines.joined(separator: "\n")
     }
 

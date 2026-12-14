@@ -3,7 +3,7 @@ import Foundation
 
 extension AppState {
     /// "맞춤법 <문장>" (or "맞춤법" alone = clipboard text) adds the corrected sentence and individual fixes
-    /// as calculator rows (↩ copies). Checks run after a short pause in typing and never block it; when one
+    /// as 「맞춤법」 rows (↩ copies). Checks run after a short pause in typing and never block it; when one
     /// finishes, the launcher re-runs the current query to show the result.
     func withSpellCheckRows(_ rows: [LauncherRow], for trimmed: String) -> [LauncherRow] {
         let engine = settingsStore.settings.spellCheckEngine
@@ -41,7 +41,7 @@ extension AppState {
         case nil:
             return rows
         }
-        let spellRows: [LauncherRow] = made.map { .instant(.calculator(expression: $0.label, result: $0.value, score: 2000)) }
+        let spellRows: [LauncherRow] = made.map { .instant(.tool(kind: .spellCheck, expression: $0.label, result: $0.value, score: 2000)) }
         // Keep explicit AI results and a web-search row on top so Enter keeps doing what it did before.
         let index = rows.firstIndex { row in
             switch row {

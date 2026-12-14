@@ -262,29 +262,48 @@ enum LocalSpellResultBuilder {
 
 // MARK: - Launcher rows
 
-/// Rows are shown as calculator rows: the expression is the label, the result is what ↩ copies.
+/// Rows are shown as 「맞춤법」 rows (`InstantItemDTO.tool`): `value` is the big text that ↩ copies,
+/// `label` is the grey detail next to it.
 struct SpellCheckRow: Equatable, Sendable {
     var label: String
     var value: String
 }
 
 enum SpellCheckRows {
+    /// Name of the checker in row details.
+    static func checkerName(_ engine: SpellCheckEngine) -> String {
+        engine == .local ? "Mac 맞춤법" : engine.shortName
+    }
+
+    /// First row: the whole corrected text (or the unchanged text with 「고칠 곳이 없어요」). Then one row per
+    /// fix, skipping any fix whose text is the same as the first row (e.g. a one-word sentence where the
+    /// only fix is the spacing of the whole text), so ↩ never shows the same sentence twice.
     static func make(_ r: SpellCheckResult, fromClipboard: Bool) -> [SpellCheckRow] {
         let source = fromClipboard ? "클립보드 글 · " : ""
         let cut = r.truncated ? " · 앞 \(SpellCheckLimits.maxCharacters)자만" : ""
+        let checker = checkerName(r.engine)
         guard r.hasChanges else {
-            let found = r.engine == .local ? "틀린 단어를 찾지 못함 (띄어쓰기·문법은 보지 않음)" : "고칠 곳 없음"
-            return [SpellCheckRow(label: "맞춤법 · \(source)\(r.engine.shortName) · \(found)\(cut)", value: r.original)]
+            let note = r.engine == .local ? " (띄어쓰기·문법은 안 봐요)" : ""
+            return [SpellCheckRow(label: "고칠 곳이 없어요 · \(source)\(checker)\(note)\(cut)", value: r.original)]
         }
-        let fixedWithSuggestion = r.corrections.filter { !$0.corrected.isEmpty }.count
-        let count = r.corrections.isEmpty ? "" : " · \(r.corrections.count)곳" + (fixedWithSuggestion < r.corrections.count ? " (추천 없음 \(r.corrections.count - fixedWithSuggestion))" : "")
-        var rows = [SpellCheckRow(label: "맞춤법 교정 · \(source)\(r.engine.shortName)\(count)\(cut)", value: r.corrected)]
+        let fixed = r.corrections.filter { !$0.corrected.isEmpty }
+        let noSuggestion = r.corrections.count - fixed.count
+        let summary: String
+        if fixed.isEmpty && noSuggestion > 0 {
+            summary = "틀린 곳 \(noSuggestion) · 추천 없음"
+        } else if fixed.isEmpty {
+            summary = "고침"
+        } else {
+            let kinds = Set(fixed.map(\.kind))
+            let kindText = kinds.count == 1 ? "\(kinds.first!.label) " : ""
+            summary = "\(kindText)\(fixed.count)곳 고침" + (noSuggestion > 0 ? " · 추천 없는 곳 \(noSuggestion)" : "")
+        }
+        var rows = [SpellCheckRow(label: "\(source)\(checker) · \(summary)\(cut)", value: r.corrected)]
         for c in r.corrections.prefix(SpellCheckLimits.maxCorrectionRows) {
             let fix = c.corrected.isEmpty ? "추천 없음" : c.corrected
-            rows.append(SpellCheckRow(label: "\(c.original) → \(fix) · \(c.kind.label)", value: c.corrected.isEmpty ? c.original : c.corrected))
-        }
-        if r.corrections.count > SpellCheckLimits.maxCorrectionRows {
-            rows.append(SpellCheckRow(label: "외 \(r.corrections.count - SpellCheckLimits.maxCorrectionRows)곳 더 (위 교정 결과에 모두 반영됨)", value: r.corrected))
+            let row = SpellCheckRow(label: "\(c.original) → \(fix) · \(c.kind.label)", value: c.corrected.isEmpty ? c.original : c.corrected)
+            if row.value == r.corrected || rows.contains(where: { $0.value == row.value }) { continue }
+            rows.append(row)
         }
         return rows
     }

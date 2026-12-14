@@ -19,7 +19,7 @@ extension AppState {
             }
         }
         return rows.enumerated().map { index, row in
-            .instant(.calculator(expression: row.expression, result: row.result, score: 2000 - Double(index) * 0.01))
+            .instant(.tool(kind: .charCount, expression: row.expression, result: row.result, score: 2000 - Double(index) * 0.01))
         }
     }
 }

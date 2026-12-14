@@ -1,6 +1,6 @@
 import Foundation
 
-/// `글자수 <text>` / `wc <text>`: character, byte, word and line counts shown as calculator rows
+/// `글자수 <text>` / `wc <text>`: character, byte, word and line counts shown as 「글자 수」 rows
 /// (Enter copies the number). A bare `글자수` / `wc` counts the clipboard text instead.
 enum CharCountQuery: Equatable, Sendable {
     /// Count the text typed after the keyword.
@@ -59,7 +59,7 @@ struct CharCountStats: Equatable, Sendable {
         }
     }
 
-    /// (expression, result) pairs for calculator rows. `source` prefixes the label (e.g. "클립보드 텍스트").
+    /// (expression, result) pairs for 「글자 수」 rows. `source` prefixes the label (e.g. "클립보드 텍스트").
     func rows(source: String?) -> [(expression: String, result: String)] {
         let p = source.map { "\($0) · " } ?? ""
         var out: [(String, String)] = [

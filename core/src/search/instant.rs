@@ -87,6 +87,14 @@ pub fn instant_search(
         }
     }
 
+    // 1c. Unit conversion (1200mm, 32인치, 30평, 1200x600x750mm, 1200mm to inch) as 「단위 변환」 rows (Enter copies).
+    if exts.is_empty() {
+        for (idx, (expression, result)) in crate::search::units::evaluate(query).into_iter().enumerate() {
+            let score = 1998.0 - idx as f64 * 0.01;
+            items.push((score, InstantItem::Tool { tool: "unit_convert".into(), expression, result, score }));
+        }
+    }
+
     // 2. App launcher fuzzy matching (including Korean choseong)
     let apps: &[crate::models::AppEntryInput] = if exts.is_empty() { &req.apps } else { &[] };
     for app in apps {

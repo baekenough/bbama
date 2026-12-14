@@ -1,6 +1,7 @@
 pub mod ai_privacy;
 pub mod calculator;
 pub mod money;
+pub mod units;
 pub mod catalog;
 pub mod filters;
 pub mod hangul;

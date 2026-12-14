@@ -11,7 +11,7 @@ extension AppState {
             rows = CharCountStats(text).rows(source: nil)
         case .clipboard:
             // Read only now (the keyword was typed), never in the background.
-            if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+            if let text = SystemClipboardPasteboard().readCapture().text, !text.isEmpty {
                 rows = CharCountClipboardCache.stats(for: text, changeCount: NSPasteboard.general.changeCount)
                     .rows(source: "클립보드 텍스트")
             } else {

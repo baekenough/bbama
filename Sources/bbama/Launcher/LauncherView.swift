@@ -49,7 +49,7 @@ struct LauncherView: View {
                     lineWidth: 1
                 )
         )
-        .background(ShortcutMonitorView(state: state))
+        .background(ShortcutMonitorView(state: state).disabled(fileActions.isOpen))
         .overlay(FileActionMenuOverlay(state: state, model: fileActions))
     }
 
@@ -108,7 +108,7 @@ struct LauncherView: View {
                 .padding(.vertical, 5)
                 .background(Color.purple.opacity(0.12))
                 .clipShape(Capsule())
-            } else if !state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            } else if !state.isUtilityQuery && !state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button {
                     state.triggerAISearch(bypassCache: false)
                 } label: {
@@ -231,6 +231,7 @@ struct LauncherView: View {
                             .contentShape(Rectangle())
                             .launcherDragOut(path: fileActions.isOpen ? nil : row.filePath)
                             .onTapGesture {
+                                guard state.rows.indices.contains(idx), state.rows[idx].id == row.id else { return }
                                 state.selectedIndex = idx
                                 state.activateSelected(revealInFinder: NSEvent.modifierFlags.contains(.command))
                             }
@@ -297,7 +298,8 @@ struct LauncherView: View {
             }
             Text(ClipboardSearch.emptyStateText(query: state.query, enabled: state.clipboardHistory.isEnabled) ?? (state.query.isEmpty
                  ? "문서 \(state.stats.ok_documents.groupedString)개 인덱싱됨 · 기억 카드 \(state.stats.memory_card_count.groupedString)개"
-                 : "Tab 또는 Enter로 \(state.settingsStore.settings.provider.shortName) 자연어 검색을 실행하세요"))
+                 : state.isUtilityQuery ? (state.aiStatusText ?? "표시할 결과가 없습니다")
+                 : "Tab으로 \(state.settingsStore.settings.provider.shortName) 자연어 검색을 실행하세요"))
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
             Text("예: \"작년에 받은 견적서 뭐였지\" · \"ㅋㅋㅇ\" · \"1200 * 12\"")
@@ -344,7 +346,7 @@ struct LauncherView: View {
                     keyHint("⌘↩", "폴더")
                     keyHint("⌘Y", "미리보기")
                     keyHint("⌘L", "크게")
-                    keyHint("Tab", "AI")
+                    if !state.isUtilityQuery { keyHint("Tab", "AI") }
                     keyHint("⇧Tab", "강제")
                 }
             }
@@ -617,6 +619,7 @@ private struct LauncherSearchField: NSViewRepresentable {
                 if textView.hasMarkedText() {
                     return false
                 }
+                if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return true }
                 parent.onSubmit(flags.contains(.command))
                 return true
             case #selector(NSResponder.insertTab(_:)):
@@ -1125,6 +1128,7 @@ private struct ShortcutMonitorView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.isEnabled = context.environment.isEnabled
         context.coordinator.state = state
     }
 
@@ -1135,6 +1139,7 @@ private struct ShortcutMonitorView: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         var state: AppState
+        var isEnabled = true
         private var monitor: Any?
 
         init(state: AppState) {
@@ -1157,8 +1162,19 @@ private struct ShortcutMonitorView: NSViewRepresentable {
         }
 
         private func handle(_ event: NSEvent) -> NSEvent? {
-            guard NSApp.keyWindow is LauncherPanel else { return event }
+            guard isEnabled, NSApp.keyWindow is LauncherPanel else { return event }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let isReturn = event.keyCode == 36 || event.keyCode == 76
+            if isReturn && event.isARepeat { return nil }
+            // AppKit can interpret Option-Return as insertNewlineIgnoringFieldEditor.
+            if isReturn, flags.intersection([.command, .shift, .option, .control]) == .option,
+               state.rows.indices.contains(state.selectedIndex),
+               case .command(let command) = state.rows[state.selectedIndex], command.alternate != nil,
+               let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.hasMarkedText(),
+               editor.string == state.query {
+                state.runLauncherCommand(command, alternate: true)
+                return nil
+            }
 
             if state.textPreview != nil {
                 let responder = NSApp.keyWindow?.firstResponder as? NSTextView
@@ -1179,7 +1195,8 @@ private struct ShortcutMonitorView: NSViewRepresentable {
             }
 
             // ⌘1…⌘9 -> open the Nth fallback web search (Alfred-style); passes through when there is none
-            if let number = WebSearchFallback.shortcutNumber(keyCode: event.keyCode, flags: flags),
+            if !event.isARepeat, (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true,
+               let number = WebSearchFallback.shortcutNumber(keyCode: event.keyCode, flags: flags),
                state.openWebFallback(number: number) {
                 return nil
             }

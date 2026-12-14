@@ -39,6 +39,10 @@ struct SpellCheckQuery: Equatable, Sendable {
     /// Text after the keyword ("" with `.clipboard`: the caller reads the pasteboard).
     var text: String
 
+    func engine(for preference: SpellCheckEngine) -> SpellCheckEngine {
+        source == .clipboard && preference == .naver ? .local : preference
+    }
+
     static let keywords = ["맞춤법", "맞춤법검사", "맞춤법 검사"]
 
     /// "맞춤법 아버지가방에" → typed text, "맞춤법" alone → clipboard. "맞춤법검사기 사용법" or

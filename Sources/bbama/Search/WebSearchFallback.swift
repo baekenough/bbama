@@ -29,7 +29,19 @@ enum WebSearchFallback {
     static func isEligible(_ query: String) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = trimmed.first else { return false }
-        return !";:~/".contains(first)
+        guard !";:~/".contains(first) else { return false }
+        return !hasExtensionFilter(trimmed)
+    }
+
+    // The core does not include extension-only filters in its date/folder chip list.
+    static func hasExtensionFilter(_ trimmed: String) -> Bool {
+        trimmed.split(whereSeparator: \.isWhitespace).contains { word in
+            let token = word.lowercased()
+            guard token.hasPrefix(".") || token.hasPrefix("ext:") else { return false }
+            let ext = token.dropFirst(token.hasPrefix(".") ? 1 : 4)
+            return (1...10).contains(ext.utf8.count) && ext.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+                && ext.contains(where: \.isLetter)
+        }
     }
 
     /// Fallback rows for `query`, in settings order: enabled, valid, 「결과 없을 때 보여주기」 on,
@@ -39,8 +51,9 @@ enum WebSearchFallback {
         guard !text.isEmpty else { return [] }
         var seen = Set<String>()
         var result: [WebSearchMatch] = []
-        for entry in keywords where entry.enabled && entry.showInFallback && entry.ownValidationIssue == nil {
-            guard seen.insert(entry.normalizedKeyword).inserted, let url = entry.searchURL(for: text) else { continue }
+        for entry in keywords where entry.enabled && entry.ownValidationIssue == nil {
+            guard seen.insert(entry.normalizedKeyword).inserted, entry.showInFallback,
+                  let url = entry.searchURL(for: text) else { continue }
             result.append(WebSearchMatch(
                 keyword: entry.normalizedKeyword, name: entry.displayName, text: text, url: url,
                 fallbackRank: result.count + 1

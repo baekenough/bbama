@@ -6,9 +6,7 @@ import SwiftUI
 // A small extension point for launcher rows that *do* something instead of opening a file:
 // system commands (잠금, 잠자기, 꺼내기 …), quitting a running app, running a Shortcut.
 //
-// A feature plugs in by declaring an `@objc(<name>)` NSObject subclass that conforms to
-// `LauncherCommandProvider` and listing `<name>` in `LauncherCommandRegistry.providerClassNames`.
-// Names whose class is not part of the build are skipped, so each feature can ship on its own.
+// Register the built-in providers explicitly so release builds keep them linked.
 
 /// One actionable launcher row.
 struct LauncherCommand: Identifiable {
@@ -114,25 +112,9 @@ protocol LauncherCommandProvider: AnyObject {
 }
 
 enum LauncherCommandRegistry {
-    /// `@objc` names of the provider classes. Missing ones are skipped.
-    static let providerClassNames = [
-        "BbamaSystemCommands",
-        "BbamaRunningApps",
-        "BbamaAppleShortcuts",
+    @MainActor static let providers: [any LauncherCommandProvider.Type] = [
+        SystemCommandProvider.self, RunningAppCommandProvider.self, AppleShortcutsProvider.self
     ]
-
-    /// Tests can replace the provider list.
-    @MainActor static var override: [any LauncherCommandProvider.Type]? = nil
-
-    @MainActor static var providers: [any LauncherCommandProvider.Type] {
-        if let override { return override }
-        if let cached { return cached }
-        let found = providerClassNames.compactMap { NSClassFromString($0) as? any LauncherCommandProvider.Type }
-        cached = found
-        return found
-    }
-
-    @MainActor private static var cached: [any LauncherCommandProvider.Type]? = nil
 
     @MainActor static var toggles: [LauncherCommandToggle] {
         providers.flatMap { $0.toggles }
@@ -182,13 +164,18 @@ final class LauncherCommandArming: ObservableObject {
 
     /// True when this ↩ should run the command: the same row, variant and query was armed less than
     /// `window` seconds ago. Otherwise arms it and returns false.
-    func shouldRun(id: String, alternate: Bool, query: String, now: Date = Date()) -> Bool {
-        if let armed, armed.id == id, armed.alternate == alternate, armed.query == query,
+    func shouldRun(id: String, alternate: Bool, query: String, canConfirm: Bool = true, now: Date = Date()) -> Bool {
+        if canConfirm, let armed, armed.id == id, armed.alternate == alternate, armed.query == query,
            now.timeIntervalSince(armed.at) <= Self.window, now >= armed.at {
             self.armed = nil
             return true
         }
-        armed = Armed(id: id, alternate: alternate, query: query, at: now)
+        let next = Armed(id: id, alternate: alternate, query: query, at: now)
+        armed = next
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.window))
+            if self?.armed == next { self?.reset() }
+        }
         return false
     }
 
@@ -197,7 +184,7 @@ final class LauncherCommandArming: ObservableObject {
         return now.timeIntervalSince(armed.at) <= Self.window
     }
 
-    func reset() { armed = nil }
+    func reset() { if armed != nil { armed = nil } }
 }
 
 // MARK: - Matching

@@ -13,6 +13,7 @@ struct RunningAppInfo: Equatable, Sendable {
     let name: String
     let bundleID: String?
     let bundlePath: String?
+    var launchDate: Date? = nil
 }
 
 @MainActor
@@ -20,8 +21,8 @@ protocol RunningAppControlling {
     func runningApps() -> [RunningAppInfo]
     /// Resident memory (phys footprint) in bytes, nil when unavailable.
     func memoryBytes(pid: Int32) -> UInt64?
-    func terminate(pid: Int32) -> Bool
-    func forceTerminate(pid: Int32) -> Bool
+    func terminate(_ app: RunningAppInfo) -> Bool
+    func forceTerminate(_ app: RunningAppInfo) -> Bool
 }
 
 @MainActor @objc(BbamaRunningApps)
@@ -137,12 +138,12 @@ final class RunningAppCommandProvider: NSObject, LauncherCommandProvider {
                 hint: "⌥↩ 강제 종료",
                 confirmText: "한 번 더 ⌥↩를 누르면 ‘\(name)’를 강제 종료합니다 (저장 안 한 내용은 사라짐)",
                 perform: { context in
-                    let ok = controller.forceTerminate(pid: pid)
+                    let ok = controller.forceTerminate(app)
                     report(ok ? "‘\(name)’를 강제 종료했습니다" : "‘\(name)’를 강제 종료하지 못했습니다", ok: ok, context: context)
                 }
             ),
             perform: { context in
-                let ok = controller.terminate(pid: pid)
+                let ok = controller.terminate(app)
                 report(ok ? "‘\(name)’에 종료를 요청했습니다" : "‘\(name)’를 종료하지 못했습니다 (이미 종료됐거나 거부됨)", ok: ok, context: context)
             }
         )
@@ -177,9 +178,9 @@ struct LiveRunningAppController: RunningAppControlling {
     ]
 
     static func isListable(bundleID: String?, pid: Int32, ownPID: Int32, ownBundleID: String?, policyProhibited: Bool) -> Bool {
-        if policyProhibited || pid == ownPID { return false }
+        if policyProhibited || pid <= 0 || pid == ownPID { return false }
         if let bundleID {
-            if bundleID == ownBundleID || protectedBundleIDs.contains(bundleID) { return false }
+            if bundleID == ownBundleID || protectedBundleIDs.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) { return false }
         }
         return true
     }
@@ -192,7 +193,8 @@ struct LiveRunningAppController: RunningAppControlling {
                                   ownBundleID: ownID, policyProhibited: app.activationPolicy == .prohibited),
                   !app.isTerminated else { return nil }
             let name = app.localizedName ?? app.bundleURL?.deletingPathExtension().lastPathComponent ?? "pid \(app.processIdentifier)"
-            return RunningAppInfo(pid: app.processIdentifier, name: name, bundleID: app.bundleIdentifier, bundlePath: app.bundleURL?.path)
+            return RunningAppInfo(pid: app.processIdentifier, name: name, bundleID: app.bundleIdentifier, bundlePath: app.bundleURL?.path,
+                                  launchDate: app.launchDate)
         }
     }
 
@@ -204,11 +206,22 @@ struct LiveRunningAppController: RunningAppControlling {
         return result == 0 ? info.ri_phys_footprint : nil
     }
 
-    func terminate(pid: Int32) -> Bool {
-        NSRunningApplication(processIdentifier: pid)?.terminate() ?? false
+    /// Never use a stale row to quit a different app that inherited the PID.
+    private func currentTarget(_ expected: RunningAppInfo) -> NSRunningApplication? {
+        guard let app = NSRunningApplication(processIdentifier: expected.pid), !app.isTerminated,
+              app.bundleIdentifier == expected.bundleID, app.bundleURL?.path == expected.bundlePath,
+              app.launchDate == expected.launchDate,
+              Self.isListable(bundleID: app.bundleIdentifier, pid: app.processIdentifier,
+                              ownPID: ProcessInfo.processInfo.processIdentifier, ownBundleID: Bundle.main.bundleIdentifier,
+                              policyProhibited: app.activationPolicy == .prohibited) else { return nil }
+        return app
     }
 
-    func forceTerminate(pid: Int32) -> Bool {
-        NSRunningApplication(processIdentifier: pid)?.forceTerminate() ?? false
+    func terminate(_ app: RunningAppInfo) -> Bool {
+        currentTarget(app)?.terminate() ?? false
+    }
+
+    func forceTerminate(_ app: RunningAppInfo) -> Bool {
+        currentTarget(app)?.forceTerminate() ?? false
     }
 }

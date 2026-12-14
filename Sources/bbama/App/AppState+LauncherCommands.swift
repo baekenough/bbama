@@ -39,12 +39,17 @@ extension AppState {
     }
 
     /// ↩ on a command row. ⌥↩ runs the alternate variant when there is one.
-    func runLauncherCommand(_ command: LauncherCommand) {
-        let alternate = command.alternate != nil && NSEvent.modifierFlags.contains(.option)
+    func runLauncherCommand(_ command: LauncherCommand, alternate: Bool = false) {
         let confirm = alternate ? command.alternate?.confirmText : command.confirmText
-        if confirm != nil,
-           !LauncherCommandArming.shared.shouldRun(id: command.id, alternate: alternate, query: query) {
-            return
+        if confirm != nil {
+            // Clicking a row may show the prompt, but a double-click cannot confirm it.
+            let event = NSApp.currentEvent
+            let keyboard = event?.type == .keyDown && event?.isARepeat == false
+            guard LauncherCommandArming.shared.shouldRun(
+                id: command.id, alternate: alternate, query: query, canConfirm: keyboard
+            ) else { return }
+        } else {
+            LauncherCommandArming.shared.reset()
         }
         let context = LauncherCommandContext(
             query: query,

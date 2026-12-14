@@ -16,7 +16,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
 
         let panel = LauncherPanel(contentView: LauncherView(state: state))
         panel.onClose = { [weak self] in
-            self?.state.cancelAISearch()
+            self?.state.onLauncherClosed()
         }
         self.launcherPanel = panel
 

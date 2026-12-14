@@ -33,6 +33,7 @@ final class SpellCheckService {
         let (clamped, truncated) = SpellCheckLimits.clamp(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !clamped.isEmpty else { return nil }
         let key = Key(engine: engine, text: clamped)
+        if pending?.key != key { cancelPending() }
         if var hit = cache[key] {
             hit.truncated = truncated
             return .done(hit)
@@ -40,7 +41,6 @@ final class SpellCheckService {
         if let lastFailure, lastFailure.key == key { return .failed(lastFailure.message) }
         if pending?.key == key { return .checking }
 
-        pending?.task.cancel()
         let delay = debounce
         let task = Task { [weak self] in
             if delay > 0 {
@@ -78,6 +78,7 @@ final class SpellCheckService {
     }
 
     func clearCache() {
+        cancelPending()
         cache.removeAll()
         cacheOrder.removeAll()
         lastFailure = nil

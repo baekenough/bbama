@@ -94,13 +94,28 @@ final class AppState: ObservableObject {
     let searchOrchestrator: SearchOrchestrator?
 
     // Launcher UI State
-    @Published var query: String = ""
+    @Published var query: String = "" {
+        didSet {
+            if query != oldValue { LauncherCommandArming.shared.reset() }
+        }
+    }
+    @Published private(set) var isUtilityQuery = false
+    private var lastInstantQuery: String?
     @Published var focusNonce: Int = 0
     @Published var rows: [LauncherRow] = [] {
-        didSet { reconcileTextPreview() }
+        didSet {
+            if let armed = LauncherCommandArming.shared.armed,
+               !rows.indices.contains(selectedIndex) || rows[selectedIndex].id != "command-\(armed.id)" {
+                LauncherCommandArming.shared.reset()
+            }
+            reconcileTextPreview()
+        }
     }
     @Published var selectedIndex: Int = 0 {
-        didSet { reconcileTextPreview() }
+        didSet {
+            if selectedIndex != oldValue { LauncherCommandArming.shared.reset() }
+            reconcileTextPreview()
+        }
     }
     /// Date / folder filter tokens recognized in the current query (`최근7일`, `폴더:위탁`), shown as chips.
     @Published var activeSearchFilters: [SearchFilterChipDTO] = []
@@ -281,10 +296,23 @@ final class AppState: ObservableObject {
         }
     }
 
-    func onLauncherOpened() {
+    func onLauncherClosed() {
+        instantTask?.cancel()
+        cancelAISearch()
+        SpellCheckService.shared.clearCache()
+        LauncherCommandArming.shared.reset()
         closeTextPreview()
-        appScanner.refresh()
         query = ""
+        rows = []
+        selectedIndex = 0
+        isUtilityQuery = false
+        activeSearchFilters = []
+        FolderBrowseStore.shared.reset()
+    }
+
+    func onLauncherOpened() {
+        onLauncherClosed()
+        appScanner.refresh()
         focusNonce += 1
         aiErrorText = nil
         aiStatusText = nil
@@ -292,9 +320,9 @@ final class AppState: ObservableObject {
         lastAIQuery = ""
         inFlightAIQuery = ""
         lastInstantItems = []
-        cancelAISearch()
-        Task {
-            await performInstantSearch(for: "")
+        lastInstantQuery = nil
+        instantTask = Task { [weak self] in
+            await self?.performInstantSearch(for: "")
         }
     }
 
@@ -318,10 +346,16 @@ final class AppState: ObservableObject {
             cancelAISearch()
         }
 
-        // Immediately rebuild rows with current query so UI never shows stale text
+        // An action from the previous query must never fire while the new search is pending.
+        if lastInstantQuery != trimmed {
+            lastInstantQuery = nil
+            lastInstantItems = []
+            activeSearchFilters = []
+        }
         rebuildRows(for: trimmed, instantItems: lastInstantItems, suggestAI: true)
 
         instantTask?.cancel()
+        guard !isUtilityQuery else { return }
         instantTask = Task { [weak self] in
             guard let self else { return }
             await self.performInstantSearch(for: newQuery)
@@ -330,61 +364,60 @@ final class AppState: ObservableObject {
 
     private func performInstantSearch(for text: String) async {
         guard let orch = searchOrchestrator else { return }
-        // Counting needs no document search (the text can be a whole pasted page).
-        if CharCountQuery.parse(text) != nil { return }
         let targetTrimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let res = try await orch.instantSearch(query: text, apps: appScanner.apps, limit: 12)
             let currentTrimmed = self.query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !Task.isCancelled, currentTrimmed == targetTrimmed else { return }
             self.instantElapsedMs = res.elapsed_ms
+            self.lastInstantQuery = currentTrimmed
             self.lastInstantItems = res.items
             self.activeSearchFilters = res.filters ?? []
             rebuildRows(for: currentTrimmed, instantItems: res.items, suggestAI: res.suggest_ai)
         } catch {
+            guard !Task.isCancelled else { return }
             addLog("즉시 검색 오류: \(error.localizedDescription)", isError: true)
         }
     }
 
     private func rebuildRows(for trimmed: String, instantItems: [InstantItemDTO], suggestAI: Bool) {
-        // ";계좌" (and "sn 계좌" once a snippet exists) shows only snippets.
-        if let snippetRows = snippetRows(for: trimmed) {
-            self.rows = snippetRows
-            if selectedIndex >= rows.count { selectedIndex = 0 }
+        // A dedicated query stays in its own mode, including when the result is empty or pending.
+        let settings = settingsStore.settings
+        let spell = settings.spellCheckEngine == .off ? nil : SpellCheckQuery.parse(trimmed)
+        if spell == nil { SpellCheckService.shared.cancelPending() }
+        if applyFolderBrowseRows(for: trimmed) {
+            isUtilityQuery = true
+            activeSearchFilters = []
             return
         }
-
-        // "cb" / "클립" (+ search text) shows only the clipboard history while it is turned on.
-        if clipboardHistory.isEnabled, let clipQuery = ClipboardSearch.parse(trimmed) {
-            self.rows = clipboardHistory.search(clipQuery).map { .clipboard($0) }
-            if selectedIndex >= rows.count { selectedIndex = 0 }
+        let utilityRows: [LauncherRow]?
+        if let snippets = snippetRows(for: trimmed) {
+            utilityRows = snippets
+        } else if clipboardHistory.isEnabled, let term = ClipboardSearch.parse(trimmed) {
+            utilityRows = clipboardHistory.search(term).map { .clipboard($0) }
+        } else if let counts = charCountRows() {
+            utilityRows = counts
+        } else if let emoji = emojiRows(for: trimmed) {
+            utilityRows = emoji
+        } else if settings.browserBookmarks.enabled && BookmarkQuery.bookmarkOnlyText(trimmed) != nil {
+            utilityRows = withBookmarkRows([], for: trimmed)
+        } else if let spell {
+            utilityRows = spellCheckRows(for: spell)
+        } else {
+            utilityRows = nil
+        }
+        if let utilityRows {
+            isUtilityQuery = true
+            activeSearchFilters = []
+            rows = utilityRows
+            if !rows.indices.contains(selectedIndex) { selectedIndex = 0 }
             return
         }
-        // "글자수 <text>" / "wc <text>" (or the clipboard text) shows only the counts.
-        if let countRows = charCountRows() {
-            self.rows = countRows
-            if selectedIndex >= rows.count { selectedIndex = 0 }
-            return
-        }
-
-        // "~/…" or "/…" naming an existing folder lists that folder (Alfred-style navigation).
-        if applyFolderBrowseRows(for: trimmed) { return }
-
+        isUtilityQuery = false
         var nextRows: [LauncherRow] = []
-        let showAIDocs = !lastAIRankedDocs.isEmpty && trimmed == lastAIQuery
-
-        // ":하트" / ":heart" (query starting with ':') shows only matching emoji.
-        if let emoji = emojiRows(for: trimmed) {
-            self.rows = emoji
-            if selectedIndex >= rows.count { selectedIndex = 0 }
-            return
-        }
-
-        if showAIDocs {
+        if !lastAIRankedDocs.isEmpty && trimmed == lastAIQuery {
             nextRows.append(contentsOf: lastAIRankedDocs.map { .aiDocument($0) })
         }
-        // "맞춤법 <문장>": corrected sentence + individual fixes, right under any AI results.
-        nextRows = withSpellCheckRows(nextRows, for: trimmed)
 
         // "<keyword> <text>" (e.g. "n 견적서") offers a web search as the first row;
         // after an explicit AI search it goes below the AI results so Enter still opens the top AI match.
@@ -400,7 +433,8 @@ final class AppState: ObservableObject {
             return .instant(item)
         }
 
-        if !trimmed.isEmpty && lastAIRankedDocs.isEmpty {
+        let resolved = lastInstantQuery == trimmed || searchOrchestrator == nil
+        if resolved && !trimmed.isEmpty && lastAIRankedDocs.isEmpty {
             let trigger = LauncherRow.aiTrigger(
                 query: trimmed,
                 providerLabel: settingsStore.settings.provider.shortName
@@ -416,14 +450,16 @@ final class AppState: ObservableObject {
         } else {
             nextRows.append(contentsOf: instantRows)
         }
-        nextRows = withCommandRows(nextRows, for: trimmed)
-        nextRows = withCurrencyRows(nextRows, for: trimmed)
-        nextRows = withParcelRows(nextRows, for: trimmed)
-
-        nextRows = withBookmarkRows(nextRows, for: trimmed)
+        // Avoid making a partial command match the default action before local hits arrive.
+        if resolved && activeSearchFilters.isEmpty && !WebSearchFallback.hasExtensionFilter(trimmed) {
+            nextRows = withCommandRows(nextRows, for: trimmed)
+            nextRows = withCurrencyRows(nextRows, for: trimmed)
+            nextRows = withParcelRows(nextRows, for: trimmed)
+            nextRows = withBookmarkRows(nextRows, for: trimmed)
+            nextRows = withWebFallbackRows(nextRows, for: trimmed)
+        }
         // Entering a web keyword selects the browser action. Subsequent local
         // results must not undo an explicit selection within that search.
-        nextRows = withWebFallbackRows(nextRows, for: trimmed)
         var nextIndex = nextRows.indices.contains(selectedIndex) ? selectedIndex : 0
         if case .webSearch? = nextRows.first {
             if rows.first?.id != nextRows.first?.id {
@@ -439,11 +475,7 @@ final class AppState: ObservableObject {
 
     func triggerAISearch(bypassCache: Bool = false) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if EmojiQuery.parse(trimmed) != nil { return } // ":하트" is an emoji search, not a document question
-        guard !trimmed.isEmpty, let orch = searchOrchestrator else { return }
-        if CharCountQuery.parse(query) != nil { return }
-        if clipboardHistory.isEnabled && ClipboardSearch.parse(trimmed) != nil { return }
-        if SnippetCenter.shared.isLauncherQuery(trimmed) { return }
+        guard !isUtilityQuery, !trimmed.isEmpty, let orch = searchOrchestrator else { return }
 
         cancelAISearch()
         inFlightAIQuery = trimmed
@@ -514,20 +546,16 @@ final class AppState: ObservableObject {
     }
 
     func activateSelected(revealInFinder: Bool = false) {
-        guard rows.indices.contains(selectedIndex) else {
-            // If no rows at all, try AI search directly
-            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                triggerAISearch(bypassCache: false)
-            }
-            return
-        }
+        // Empty or pending results have no default action. Tab still requests AI explicitly.
+        guard rows.indices.contains(selectedIndex) else { return }
         let row = rows[selectedIndex]
         switch row {
         case .aiTrigger:
             triggerAISearch(bypassCache: false)
 
         case .command(let command):
-            runLauncherCommand(command)
+            let option = NSEvent.modifierFlags.contains(.option)
+            runLauncherCommand(command, alternate: command.alternate != nil && option)
 
         case .clipboard(let entry):
             // ↩ pastes into the previous app; ⌘↩ only copies.
@@ -551,7 +579,7 @@ final class AppState: ObservableObject {
 
         case .webSearch(let match):
             if NSWorkspace.shared.open(match.url) {
-                addLog("웹 검색: \(match.name) '\(match.text)'")
+                addLog("웹 검색: \(match.name)")
                 onRequestHideLauncher?()
             } else {
                 aiErrorText = "\(match.name) 검색 주소를 열지 못했습니다"

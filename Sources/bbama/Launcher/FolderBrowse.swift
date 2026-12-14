@@ -21,6 +21,13 @@ final class FolderBrowseStore: ObservableObject {
     /// Re-read a listed folder when it is reused after this long (picks up renames and new files).
     private static let refreshAfter: TimeInterval = 2
 
+    func reset() {
+        loadingDirectory = nil
+        isLoading = false
+        listing = nil
+        setActive(nil, shown: 0)
+    }
+
     fileprivate func listingIfFresh(for directory: String) -> (listing: FolderBrowseListing?, needsLoad: Bool) {
         guard let listing, listing.directory == directory else { return (nil, true) }
         return (listing, Date().timeIntervalSince(listing.loadedAt) > Self.refreshAfter)

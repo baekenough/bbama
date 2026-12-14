@@ -164,7 +164,7 @@ final class SystemCommandProvider: NSObject, LauncherCommandProvider {
             }
         case .lockScreen:
             if !environment.isAccessibilityTrusted() {
-                subtitle = "화면을 끄고 잠급니다 (손쉬운 사용 권한이 있으면 바로 잠금)"
+                subtitle = "손쉬운 사용 권한이 필요합니다 · 직접 잠그려면 ⌃⌘Q"
             }
         default:
             break
@@ -231,6 +231,10 @@ final class SystemCommandProvider: NSObject, LauncherCommandProvider {
 
     /// Hides the launcher first for actions that change the screen, then runs and reports.
     static func run(_ action: SystemAction, title: String, context: LauncherCommandContext) {
+        if action == .lockScreen && !environment.isAccessibilityTrusted() {
+            context.setStatus("화면을 잠그지 못했습니다. ⌃⌘Q를 눌러 직접 잠그세요.")
+            return
+        }
         switch action {
         case .eject, .toggleDarkMode:
             break
@@ -254,8 +258,7 @@ final class SystemCommandProvider: NSObject, LauncherCommandProvider {
 // MARK: - Executor
 
 /// Runs system commands with documented tools only:
-/// - 잠금: ⌃⌘Q (the system "화면 잠금" shortcut) posted with CGEvent when bbama has Accessibility access;
-///   otherwise `pmset displaysleepnow`, which locks when the Mac asks for the password right after the display sleeps.
+/// - 잠금: ⌃⌘Q with Accessibility permission. Display sleep alone does not guarantee a lock.
 /// - 잠자기 / 화면 끄기: `pmset sleepnow` / `pmset displaysleepnow`.
 /// - 로그아웃 / 재시작 / 시스템 종료: Apple events to loginwindow (Apple Technical Q&A QA1134), sent by `osascript`.
 ///   Open apps can still ask to save documents.
@@ -267,14 +270,10 @@ struct SystemCommandExecutor: SystemCommandExecuting {
     func perform(_ action: SystemAction) async -> SystemCommandResult {
         switch action {
         case .lockScreen:
-            if AXIsProcessTrusted() {
-                postLockShortcut()
-                return SystemCommandResult(ok: true, message: "화면 잠금")
+            guard AXIsProcessTrusted(), postLockShortcut() else {
+                return SystemCommandResult(ok: false, message: "화면 잠금 실패 · 직접 잠그려면 ⌃⌘Q")
             }
-            let r = await Self.runTool("/usr/bin/pmset", ["displaysleepnow"])
-            return SystemCommandResult(ok: r.ok, message: r.ok
-                ? "화면을 껐습니다. 바로 잠기게 하려면 손쉬운 사용에서 bbama를 허용하세요."
-                : "화면 잠금 실패: \(r.error)")
+            return SystemCommandResult(ok: true, message: "화면 잠금 요청")
         case .sleep:
             return await Self.tool("잠자기", "/usr/bin/pmset", ["sleepnow"])
         case .displaySleep:
@@ -317,15 +316,16 @@ struct SystemCommandExecutor: SystemCommandExecuting {
     }
 
     /// ⌃⌘Q = macOS "화면 잠금".
-    private func postLockShortcut() {
+    private func postLockShortcut() -> Bool {
         let source = CGEventSource(stateID: .hidSystemState)
         let q: CGKeyCode = 0x0C
-        let down = CGEvent(keyboardEventSource: source, virtualKey: q, keyDown: true)
-        let up = CGEvent(keyboardEventSource: source, virtualKey: q, keyDown: false)
-        down?.flags = [.maskCommand, .maskControl]
-        up?.flags = [.maskCommand, .maskControl]
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: q, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: q, keyDown: false) else { return false }
+        down.flags = [.maskCommand, .maskControl]
+        up.flags = [.maskCommand, .maskControl]
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        return true
     }
 
     private static func tool(_ label: String, _ path: String, _ args: [String]) async -> SystemCommandResult {

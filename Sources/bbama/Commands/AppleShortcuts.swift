@@ -57,9 +57,9 @@ final class ShortcutsCatalog {
 
     func finish(_ list: [ShortcutInfo]?, at date: Date) {
         isLoading = false
+        let changed = loadedAt == nil || (list ?? []) != shortcuts
         loadedAt = date
-        let changed = list != nil && list! != shortcuts
-        if let list { shortcuts = list }
+        shortcuts = list ?? []
         let callback = onLoaded
         onLoaded = nil
         if changed { callback?() }
@@ -130,15 +130,19 @@ final class AppleShortcutsProvider: NSObject, LauncherCommandProvider {
         let nameNorm = LauncherCommandMatcher.normalize(shortcut.name)
         let trimmed = term.trimmingCharacters(in: .whitespaces)
         if !nameNorm.isEmpty {
-            // Longest-first: try every split point where the head equals the name.
-            var idx = trimmed.endIndex
-            while let space = trimmed[..<idx].lastIndex(where: { $0.isWhitespace }) {
-                let head = String(trimmed[..<space])
-                if LauncherCommandMatcher.normalize(head) == nameNorm {
-                    let rest = trimmed[space...].trimmingCharacters(in: .whitespaces)
-                    return Match(shortcut: shortcut, strength: .exact, input: rest.isEmpty ? nil : rest)
+            // Stop at the end of the name even when the input contains a long pasted paragraph.
+            var head = ""
+            for index in trimmed.indices {
+                let ch = trimmed[index]
+                if ch.isWhitespace {
+                    if head == nameNorm {
+                        let rest = trimmed[index...].trimmingCharacters(in: .whitespacesAndNewlines)
+                        return Match(shortcut: shortcut, strength: .exact, input: rest.isEmpty ? nil : rest)
+                    }
+                } else {
+                    head += ch.lowercased()
+                    if !nameNorm.hasPrefix(head) { break }
                 }
-                idx = space
             }
         }
         guard let s = LauncherCommandMatcher.match(trimmed, names: [shortcut.name]) else { return nil }
@@ -187,8 +191,13 @@ final class AppleShortcutsProvider: NSObject, LauncherCommandProvider {
 
     static func ranked(_ term: String, _ all: [ShortcutInfo]) -> [Match] {
         all.compactMap { match(term, $0) }.sorted {
-            $0.strength != $1.strength ? $0.strength > $1.strength
-                : $0.shortcut.name.localizedStandardCompare($1.shortcut.name) == .orderedAscending
+            if $0.strength != $1.strength { return $0.strength > $1.strength }
+            // "sc 번역 영어" should run "번역 영어" before "번역" with an input of "영어".
+            if ($0.input == nil) != ($1.input == nil) { return $0.input == nil }
+            if $0.input != nil && $0.shortcut.name.count != $1.shortcut.name.count {
+                return $0.shortcut.name.count > $1.shortcut.name.count
+            }
+            return $0.shortcut.name.localizedStandardCompare($1.shortcut.name) == .orderedAscending
         }
     }
 
@@ -247,7 +256,11 @@ struct CLIShortcutsRunner: ShortcutsRunning {
     }
 
     func run(_ shortcut: ShortcutInfo, input: String?) async -> ShortcutRunResult {
-        var args = ["run", shortcut.identifier ?? shortcut.name]
+        let target = shortcut.identifier ?? shortcut.name
+        guard !target.hasPrefix("-") else {
+            return ShortcutRunResult(ok: false, message: "단축어 식별자를 확인하지 못했습니다.")
+        }
+        var args = ["run", target]
         var tempURL: URL? = nil
         if let input {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("bbama-shortcut-\(UUID().uuidString).txt")
@@ -281,38 +294,27 @@ struct CLIShortcutsRunner: ShortcutsRunning {
 
     static func exec(_ path: String, _ args: [String]) async -> (status: Int32, out: String, err: String) {
         await withCheckedContinuation { continuation in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = args
-            let outPipe = Pipe(), errPipe = Pipe()
-            process.standardOutput = outPipe
-            process.standardError = errPipe
-            process.standardInput = FileHandle.nullDevice
-            // Read while running so a long list cannot fill the pipe buffer.
-            let outData = LockedData(), errData = LockedData()
-            outPipe.fileHandleForReading.readabilityHandler = { outData.append($0.availableData) }
-            errPipe.fileHandleForReading.readabilityHandler = { errData.append($0.availableData) }
-            process.terminationHandler = { p in
-                outPipe.fileHandleForReading.readabilityHandler = nil
-                errPipe.fileHandleForReading.readabilityHandler = nil
-                outData.append(outPipe.fileHandleForReading.readDataToEndOfFile())
-                errData.append(errPipe.fileHandleForReading.readDataToEndOfFile())
-                let out = String(data: outData.value, encoding: .utf8) ?? ""
-                let err = (String(data: errData.value, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                continuation.resume(returning: (p.terminationStatus, out, err))
-            }
-            do {
-                try process.run()
-            } catch {
-                continuation.resume(returning: (-1, "", error.localizedDescription))
+            DispatchQueue.global(qos: .utility).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: path)
+                process.arguments = args
+                let listing = args.first == "list"
+                let pipe = Pipe()
+                // Only the catalog needs stdout. Never capture a Shortcut's potentially private result.
+                process.standardOutput = listing ? pipe : FileHandle.nullDevice
+                process.standardError = listing ? FileHandle.nullDevice : pipe
+                process.standardInput = FileHandle.nullDevice
+                do {
+                    try process.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+                    let text = String(decoding: data, as: UTF8.self)
+                    continuation.resume(returning: (process.terminationStatus, listing ? text : "",
+                                                     listing ? "" : text.trimmingCharacters(in: .whitespacesAndNewlines)))
+                } catch {
+                    continuation.resume(returning: (-1, "", error.localizedDescription))
+                }
             }
         }
     }
-}
-
-private final class LockedData: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-    func append(_ d: Data) { lock.lock(); data.append(d); lock.unlock() }
-    var value: Data { lock.lock(); defer { lock.unlock() }; return data }
 }

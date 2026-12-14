@@ -10,8 +10,8 @@ struct WebSearchSiteIcon: View {
     private var site: Site {
         let host = match.url.host?.lowercased() ?? ""
         if host == "naver.com" || host.hasSuffix(".naver.com") { return .naver }
-        if host.hasSuffix("youtube.com") || host == "youtu.be" { return .youtube }
-        if host.contains("google.") { return .google }
+        if host == "youtube.com" || host.hasSuffix(".youtube.com") || host == "youtu.be" { return .youtube }
+        if host == "google.com" || host.hasSuffix(".google.com") || host == "google.co.kr" || host.hasSuffix(".google.co.kr") { return .google }
         return .other
     }
 

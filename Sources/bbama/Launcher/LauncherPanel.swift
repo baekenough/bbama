@@ -58,6 +58,7 @@ final class LauncherPanel: NSPanel {
             let y = frame.midY - (self.frame.height / 2) + 80
             self.setFrameOrigin(NSPoint(x: x, y: y))
         }
+        EmojiPaste.capturePreviousApp()
         self.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

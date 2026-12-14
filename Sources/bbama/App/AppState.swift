@@ -6,6 +6,8 @@ import os
 enum LauncherRow: Identifiable {
     case aiTrigger(query: String, providerLabel: String)
     case aiDocument(RankedAIDocument)
+    /// ":하트" style emoji search result.
+    case emoji(EmojiMatch)
     case clipboard(ClipboardEntry)
     case instant(InstantItemDTO)
     case webSearch(WebSearchMatch)
@@ -16,6 +18,7 @@ enum LauncherRow: Identifiable {
         case .webSearch(let match): return "web-search-\(match.keyword)"
         case .aiDocument(let doc): return doc.id
         case .instant(let item): return item.id
+        case .emoji(let match): return "emoji-\(match.emoji)"
         case .clipboard(let entry): return "clipboard-\(entry.id.uuidString)"
         }
     }
@@ -31,6 +34,7 @@ enum LauncherRow: Identifiable {
             case .folder(let path, _, _, _, _): return path
             case .document(_, let path, _, _, _, _, _, _, _): return path
             }
+        case .emoji: return nil
         case .clipboard: return nil
         }
     }
@@ -330,6 +334,13 @@ final class AppState: ObservableObject {
         var nextRows: [LauncherRow] = []
         let showAIDocs = !lastAIRankedDocs.isEmpty && trimmed == lastAIQuery
 
+        // ":하트" / ":heart" (query starting with ':') shows only matching emoji.
+        if let emoji = emojiRows(for: trimmed) {
+            self.rows = emoji
+            if selectedIndex >= rows.count { selectedIndex = 0 }
+            return
+        }
+
         if showAIDocs {
             nextRows.append(contentsOf: lastAIRankedDocs.map { .aiDocument($0) })
         }
@@ -383,6 +394,7 @@ final class AppState: ObservableObject {
 
     func triggerAISearch(bypassCache: Bool = false) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if EmojiQuery.parse(trimmed) != nil { return } // ":하트" is an emoji search, not a document question
         guard !trimmed.isEmpty, let orch = searchOrchestrator else { return }
         if clipboardHistory.isEnabled && ClipboardSearch.parse(trimmed) != nil { return }
 
@@ -488,6 +500,9 @@ final class AppState: ObservableObject {
             } else {
                 aiErrorText = "\(match.name) 검색 주소를 열지 못했습니다"
             }
+
+        case .emoji(let match):
+            activateEmoji(match, paste: !revealInFinder)
 
         case .instant(let item):
             switch item {

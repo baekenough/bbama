@@ -250,6 +250,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var parcelTracking = ParcelTrackingSettings()
     /// Alfred-style launcher web search keywords ("n 검색어" → 네이버).
     var webSearchKeywords: [WebSearchKeyword] = WebSearchKeyword.defaults
+    /// Browser bookmarks (and opt-in history) in launcher results.
+    var browserBookmarks = BrowserBookmarkSettings()
 
     var claudeSearchModel: String = "haiku"
     var claudeCardModel: String = "sonnet"
@@ -319,6 +321,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         claudeBaseURL = field(.claudeBaseURL, claudeBaseURL)
         codexBaseURL = field(.codexBaseURL, codexBaseURL)
         webSearchKeywords = field(.webSearchKeywords, webSearchKeywords)
+        browserBookmarks = field(.browserBookmarks, browserBookmarks)
         hotkeyPreset = field(.hotkeyPreset, hotkeyPreset)
         customHotkey = field(.customHotkey, customHotkey)
         if customHotkey?.isValidGlobalHotkey == false { customHotkey = nil }

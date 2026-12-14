@@ -12,12 +12,14 @@ enum LauncherRow: Identifiable {
     case snippet(SnippetMatch)
     case instant(InstantItemDTO)
     case webSearch(WebSearchMatch)
+    case bookmark(BrowserBookmark)
 
     var id: String {
         switch self {
         case .aiTrigger: return "ai-trigger"
         case .command(let command): return "command-\(command.id)"
         case .webSearch(let match): return "web-search-\(match.keyword)"
+        case .bookmark(let bookmark): return "bookmark-\(bookmark.id)"
         case .aiDocument(let doc): return doc.id
         case .instant(let item): return item.id
         case .clipboard(let entry): return "clipboard-\(entry.id.uuidString)"
@@ -30,6 +32,7 @@ enum LauncherRow: Identifiable {
         case .aiTrigger, .webSearch: return nil
         case .command: return nil
         case .aiDocument(let doc): return doc.path
+        case .bookmark: return nil
         case .instant(let item):
             switch item {
             case .calculator, .tool: return nil
@@ -402,6 +405,7 @@ final class AppState: ObservableObject {
         nextRows = withCurrencyRows(nextRows, for: trimmed)
         nextRows = withParcelRows(nextRows, for: trimmed)
 
+        nextRows = withBookmarkRows(nextRows, for: trimmed)
         // Entering a web keyword selects the browser action. Subsequent local
         // results must not undo an explicit selection within that search.
         var nextIndex = nextRows.indices.contains(selectedIndex) ? selectedIndex : 0
@@ -524,6 +528,9 @@ final class AppState: ObservableObject {
 
         case .aiDocument(let doc):
             openFile(path: doc.path, docId: doc.docId, revealInFinder: revealInFinder)
+
+        case .bookmark(let bookmark):
+            openBookmark(bookmark, inDefaultBrowser: revealInFinder)
 
         case .webSearch(let match):
             if NSWorkspace.shared.open(match.url) {

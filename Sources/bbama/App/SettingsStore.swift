@@ -259,6 +259,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var codexCardModel: String = ""
     /// Alfred-style clipboard history (off by default; stored only on this Mac).
     var clipboardHistory = ClipboardHistorySettings()
+    /// Alfred-style web searches offered when the launcher finds nothing (Settings → 웹 검색 키워드).
+    var webSearchFallback = WebSearchFallbackSettings()
 
     /// Optional local AI gateway addresses (ocx, magpie, ...). Empty = previous behavior, nothing extra is passed to the CLI.
     var claudeBaseURL: String = ""
@@ -320,6 +322,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         aiExcludedDirs = field(.aiExcludedDirs, aiExcludedDirs)
         claudeBaseURL = field(.claudeBaseURL, claudeBaseURL)
         codexBaseURL = field(.codexBaseURL, codexBaseURL)
+        webSearchFallback = field(.webSearchFallback, webSearchFallback)
         webSearchKeywords = field(.webSearchKeywords, webSearchKeywords)
         browserBookmarks = field(.browserBookmarks, browserBookmarks)
         hotkeyPreset = field(.hotkeyPreset, hotkeyPreset)

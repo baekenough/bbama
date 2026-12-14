@@ -32,6 +32,78 @@ private func testGroupedCounts() {
     precondition(String(format: "문서 %@개", Int64(11_733).groupedString) == "문서 11,733개")
 }
 
+private func testWebFallback() throws {
+    let defaults = WebSearchKeyword.defaults
+    // Fallback rows: settings order, 1-based ⌘ numbers, Korean / spaces / & encoded.
+    let web = WebSearchFallback.matches(for: "  가나 다&라 ", keywords: defaults)
+    precondition(web.map(\.name) == ["네이버", "구글", "유튜브"] && web.map(\.fallbackRank) == [1, 2, 3])
+    precondition(web.allSatisfy { URLComponents(url: $0.url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "가나 다&라" })
+    precondition(WebSearchFallback.matches(for: " ", keywords: defaults).isEmpty)
+    var custom = defaults
+    custom[0].showInFallback = false
+    custom[1].enabled = false
+    custom.append(WebSearchKeyword(keyword: "Y", name: "중복", urlTemplate: "https://example.com/?q={query}"))
+    custom.append(WebSearchKeyword(keyword: "bad", name: "잘못", urlTemplate: "https://example.com/"))
+    custom.append(WebSearchKeyword(keyword: "w", name: "", urlTemplate: "https://ko.wikipedia.org/w/index.php?search={query}"))
+    let picked = WebSearchFallback.matches(for: "x", keywords: custom)
+    precondition(picked.map(\.name) == ["유튜브", "w"] && picked.map(\.fallbackRank) == [1, 2], "\(picked)")
+    let many = (1...12).map { WebSearchKeyword(keyword: "k\($0)", name: "k\($0)", urlTemplate: "https://example.com/?q={query}") }
+    precondition(WebSearchFallback.matches(for: "x", keywords: many).count == 9)
+
+    // Placement: on top when nothing matched (AI row right after), none / bottom when there are results.
+    let on = WebSearchFallbackSettings()
+    let trigger = LauncherRow.aiTrigger(query: "가나다라", providerLabel: "Claude")
+    let calc = LauncherRow.instant(.calculator(expression: "12*3", result: "36", score: 2000))
+    func ids(_ rows: [LauncherRow]) -> [String] { rows.map(\.id) }
+    let top = WebSearchFallback.apply(to: [trigger], query: "가나다라", keywords: defaults, settings: on, hasFilters: false)
+    precondition(ids(top) == ["web-search-n", "web-search-g", "web-search-y", "ai-trigger"], "\(ids(top))")
+    precondition(WebSearchFallback.apply(to: [], query: "가", keywords: defaults, settings: on, hasFilters: false).count == 3)
+    precondition(ids(WebSearchFallback.apply(to: [calc, trigger], query: "12*3", keywords: defaults, settings: on, hasFilters: false)) == ids([calc, trigger]))
+    let bottom = WebSearchFallback.apply(to: [calc, trigger], query: "12*3", keywords: defaults,
+                                         settings: WebSearchFallbackSettings(showWithResults: true), hasFilters: false)
+    precondition(ids(bottom) == ids([calc, trigger]) + ["web-search-n", "web-search-g", "web-search-y"], "\(ids(bottom))")
+    if case .webSearch(let last) = bottom.last { precondition(last.fallbackRank == 3) } else { preconditionFailure("bottom rows") }
+    for (query, settings, filters) in [(";acc", on, false), (":하트", on, false), ("~/Doc", on, false), ("/tmp", on, false),
+                                       ("", on, false), ("가나다라", WebSearchFallbackSettings(enabled: false), false), ("가나다라", on, true)] {
+        precondition(WebSearchFallback.apply(to: [], query: query, keywords: defaults, settings: settings, hasFilters: filters).isEmpty, query)
+    }
+    let typed = LauncherRow.webSearch(WebSearchMatcher.match(query: "n 견적서", keywords: defaults)!)
+    precondition(ids(WebSearchFallback.apply(to: [typed, trigger], query: "n 견적서", keywords: defaults, settings: on, hasFilters: false)) == ids([typed, trigger]))
+
+    // ⌘1…⌘9 → Nth fallback row; other modifiers / keys pass through.
+    precondition(WebSearchFallback.rowIndex(forNumber: 2, in: top) == 1 && WebSearchFallback.rowIndex(forNumber: 4, in: top) == nil)
+    precondition(WebSearchFallback.rowIndex(forNumber: 1, in: [typed]) == nil)
+    precondition(WebSearchFallback.shortcutNumber(keyCode: 18, flags: .command) == 1)
+    precondition(WebSearchFallback.shortcutNumber(keyCode: 25, flags: [.command, .capsLock]) == 9)
+    precondition(WebSearchFallback.shortcutNumber(keyCode: 19, flags: [.command, .shift]) == nil)
+    precondition(WebSearchFallback.shortcutNumber(keyCode: 29, flags: .command) == nil)
+    precondition(WebSearchFallback.shortcutNumber(keyCode: 18, flags: []) == nil)
+
+    // Row text.
+    guard case .webSearch(let first) = top[0], case .webSearch(let second) = top[1], case .webSearch(let tube) = top[2] else {
+        preconditionFailure("fallback rows")
+    }
+    precondition(WebSearchRowText.badge(first, isSelected: true) == "↩" && WebSearchRowText.badge(second, isSelected: false) == "⌘2")
+    guard case .webSearch(let typedMatch) = typed else { preconditionFailure("typed row") }
+    precondition(WebSearchRowText.badge(typedMatch, isSelected: true) == "웹 ↩")
+    precondition(WebSearchFallback.displayDomain(first.url) == "naver.com" && WebSearchFallback.displayDomain(second.url) == "google.com")
+    precondition(WebSearchFallback.displayDomain(tube.url) == "youtube.com")
+    precondition(WebSearchFallback.displayDomain(URL(string: "https://m.com/?q=1")!) == "m.com")
+
+    // Old settings files (no fallback keys) keep their values and get the defaults; new values round-trip.
+    let old = Data(#"{"webSearchKeywords":[{"keyword":"d","name":"다음","urlTemplate":"https://search.daum.net/search?q={query}","enabled":true}],"maxFileSizeMB":7}"#.utf8)
+    var decoded = try JSONDecoder().decode(BbamaSettings.self, from: old)
+    precondition(decoded.webSearchFallback == WebSearchFallbackSettings() && decoded.maxFileSizeMB == 7)
+    precondition(decoded.webSearchKeywords.count == 1 && decoded.webSearchKeywords[0].showInFallback)
+    decoded.webSearchFallback = WebSearchFallbackSettings(enabled: false, showWithResults: true)
+    decoded.webSearchKeywords[0].showInFallback = false
+    let again = try JSONDecoder().decode(BbamaSettings.self, from: JSONEncoder().encode(decoded))
+    precondition(again.webSearchFallback == decoded.webSearchFallback && !again.webSearchKeywords[0].showInFallback)
+    let junk = Data(#"{"webSearchFallback":{"enabled":"yes","showWithResults":true}}"#.utf8)
+    let lenient = try JSONDecoder().decode(BbamaSettings.self, from: junk)
+    precondition(lenient.webSearchFallback.enabled && lenient.webSearchFallback.showWithResults)
+}
+
 private func testLaunchAtLogin() throws {
     let suite = "bbama.tests.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
@@ -85,6 +157,7 @@ struct LauncherTests {
     @MainActor static func main() throws {
         try testLaunchAtLogin()
         testGroupedCounts()
+        try testWebFallback()
         let text = "café".decomposedStringWithCanonicalMapping + " report"
         let hits = PreviewHighlighter.ranges(of: ["report"], in: text)
         precondition(hits.map { (text as NSString).substring(with: $0) } == ["report"])

@@ -20,6 +20,7 @@ extension LauncherRow {
     var largeTypeText: String? {
         if case .instant(let item) = self {
             if case .calculator(_, let result, _) = item { return result }
+            if case .tool(_, _, let result, _) = item { return result }
             if case .app(_, let displayName, _, _, _) = item { return displayName }
             if case .folder(_, let name, _, _, _) = item { return name }
             if case .document(_, _, let filename, _, _, _, _, _, _) = item { return filename }

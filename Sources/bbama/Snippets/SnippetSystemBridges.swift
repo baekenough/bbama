@@ -47,7 +47,7 @@ enum TextReplacementReader {
         let dir = fm.temporaryDirectory.appendingPathComponent("bbama-textreplacements-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: dir) }
         do {
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             // Recent edits may still sit in the -wal file next to the database, so copy those too.
             for suffix in ["", "-wal", "-shm"] {
                 let src = URL(fileURLWithPath: url.path + suffix)

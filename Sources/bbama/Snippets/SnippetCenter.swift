@@ -181,17 +181,9 @@ final class SnippetCenter: ObservableObject {
         return SnippetMatch.rows(for: snippets, searchText: text, clipboardText: Self.clipboardTextForNewSnippet())
     }
 
-    func isLauncherQuery(_ query: String) -> Bool {
-        loadIfNeeded()
-        return SnippetSearch.parse(query, words: !snippets.isEmpty) != nil
-    }
-
     /// Clipboard text offered for "save as snippet" — never a password manager's concealed copy.
     private static func clipboardTextForNewSnippet() -> String? {
-        let pb = NSPasteboard.general
-        let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
-        if pb.types?.contains(concealed) == true { return nil }
-        guard let text = pb.string(forType: .string), text.count <= 20_000 else { return nil }
+        guard let text = SystemClipboardPasteboard().readCapture().text, text.count <= 20_000 else { return nil }
         return text
     }
 
@@ -199,24 +191,24 @@ final class SnippetCenter: ObservableObject {
     /// before the launcher opened. `copyOnly` (⌘↩) leaves it on the clipboard.
     func paste(_ snippet: Snippet, copyOnly: Bool, hideLauncher: () -> Void) -> PasteOutcome {
         let pb = NSPasteboard.general
-        let expansion = SnippetPlaceholders.expand(snippet.text, clipboard: pb.string(forType: .string))
+        let expansion = SnippetPlaceholders.expand(snippet.text, clipboard: SystemClipboardPasteboard(pb).readCapture().text)
         let target = pasteTarget()
         let trusted = Self.isAccessibilityTrusted
         let willPaste = !copyOnly && trusted && target != nil
         let saved = willPaste && settings.restoreClipboard ? Self.snapshot(pb) : nil
         let written = Self.write(expansion.text, to: pb, transient: willPaste)
         hideLauncher()
-        guard let target, !target.isTerminated, target.activate() else { return .copied }
-        if copyOnly { return .copied }
+        guard !copyOnly, let target, !target.isTerminated, target.activate() else { return .copied }
         guard trusted else { return .copiedNeedsAccessibility }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-            guard let self, pb.changeCount == written, !target.isTerminated, target.isActive,
+            guard let self, pb.changeCount == written else { return }
+            if let saved { self.restore(saved, ifUnchanged: written, after: 0.6) }
+            guard !target.isTerminated, target.isActive, !IsSecureEventInputEnabled(),
                   NSWorkspace.shared.frontmostApplication == target else { return }
             self.isInjecting = true
-            Self.postKey(9, flags: .maskCommand)                       // ⌘V
-            Self.moveCursorLeft(expansion.cursorOffsetFromEnd)
+            Self.postKey(9, flags: .maskCommand, to: target.processIdentifier)                       // ⌘V
+            Self.moveCursorLeft(expansion.cursorOffsetFromEnd, in: target.processIdentifier)
             self.isInjecting = false
-            if let saved { self.restore(saved, ifUnchanged: written, after: 0.6) }
         }
         return .pasteRequested
     }
@@ -261,7 +253,7 @@ final class SnippetCenter: ObservableObject {
             NSEvent.removeMonitor(keyMonitor!)
             keyMonitor = nil
         }
-        guard want, keyMonitor == nil else { return }
+        guard want, trusted, keyMonitor == nil else { return }
         monitorInstalledTrusted = trusted
         keyMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
@@ -275,12 +267,11 @@ final class SnippetCenter: ObservableObject {
         guard event.type == .keyDown else { buffer.reset(); return }
         if isInjecting { return }
         if let cg = event.cgEvent, cg.getIntegerValueField(.eventSourceUserData) == Self.injectedMarker { return }
-        let front = NSWorkspace.shared.frontmostApplication
-        guard SnippetExpansionGate.allows(
+        guard let front = NSWorkspace.shared.frontmostApplication, SnippetExpansionGate.allows(
             settings: settings,
             accessibilityTrusted: Self.isAccessibilityTrusted,
             secureInput: IsSecureEventInputEnabled(),
-            frontBundleID: front?.bundleIdentifier,
+            frontBundleID: front.bundleIdentifier,
             ownBundleID: Bundle.main.bundleIdentifier
         ) else { buffer.reset(); return }
 
@@ -302,25 +293,34 @@ final class SnippetCenter: ObservableObject {
             return
         }
         buffer.reset()
-        expandTyped(hit)
+        expandTyped(hit, target: front)
     }
 
-    /// Deletes the typed keyword and pastes the snippet text in its place.
-    private func expandTyped(_ hit: SnippetAutoMatch) {
+    /// Revalidate focus and permissions before each delayed action.
+    private func canExpand(in target: NSRunningApplication) -> Bool {
+        !target.isTerminated && NSWorkspace.shared.frontmostApplication == target &&
+        SnippetExpansionGate.allows(settings: settings, accessibilityTrusted: Self.isAccessibilityTrusted,
+                                    secureInput: IsSecureEventInputEnabled(), frontBundleID: target.bundleIdentifier,
+                                    ownBundleID: Bundle.main.bundleIdentifier)
+    }
+
+    private func expandTyped(_ hit: SnippetAutoMatch, target: NSRunningApplication) {
         let pb = NSPasteboard.general
-        let expansion = SnippetPlaceholders.expand(hit.snippet.text + hit.suffix, clipboard: pb.string(forType: .string))
+        let original = pb.changeCount
+        guard !Self.isProtected(pb) else { return }
+        let expansion = SnippetPlaceholders.expand(hit.snippet.text + hit.suffix, clipboard: SystemClipboardPasteboard(pb).readCapture().text)
         let saved = settings.restoreClipboard ? Self.snapshot(pb) : nil
         // Let the key that completed the keyword reach the app before deleting it.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
-            guard let self, !IsSecureEventInputEnabled() else { return }
+            guard let self, self.canExpand(in: target), pb.changeCount == original else { return }
             self.isInjecting = true
-            for _ in 0..<hit.deleteCount { Self.postKey(51) }           // ⌫
+            for _ in 0..<hit.deleteCount { Self.postKey(51, to: target.processIdentifier) }           // ⌫
             let written = Self.write(expansion.text, to: pb, transient: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
                 guard let self else { return }
-                if pb.changeCount == written {
-                    Self.postKey(9, flags: .maskCommand)                 // ⌘V
-                    Self.moveCursorLeft(expansion.cursorOffsetFromEnd)
+                if pb.changeCount == written && self.canExpand(in: target) {
+                    Self.postKey(9, flags: .maskCommand, to: target.processIdentifier)                 // ⌘V
+                    Self.moveCursorLeft(expansion.cursorOffsetFromEnd, in: target.processIdentifier)
                 }
                 self.isInjecting = false
                 self.buffer.reset()
@@ -334,8 +334,13 @@ final class SnippetCenter: ObservableObject {
 
     private typealias PasteboardSnapshot = [[NSPasteboard.PasteboardType: Data]]
 
-    private static func snapshot(_ pb: NSPasteboard) -> PasteboardSnapshot {
-        (pb.pasteboardItems ?? []).map { item in
+    private static func isProtected(_ pb: NSPasteboard) -> Bool {
+        pb.types?.contains(where: { ClipboardPolicy.skipMarkerTypes.contains($0.rawValue) }) == true
+    }
+
+    private static func snapshot(_ pb: NSPasteboard) -> PasteboardSnapshot? {
+        guard !isProtected(pb) else { return nil }
+        return (pb.pasteboardItems ?? []).map { item in
             var dict: [NSPasteboard.PasteboardType: Data] = [:]
             for type in item.types {
                 if let data = item.data(forType: type) { dict[type] = data }
@@ -370,18 +375,18 @@ final class SnippetCenter: ObservableObject {
         return pb.changeCount
     }
 
-    private static func postKey(_ keyCode: CGKeyCode, flags: CGEventFlags = []) {
+    private static func postKey(_ keyCode: CGKeyCode, flags: CGEventFlags = [], to pid: pid_t) {
         let source = CGEventSource(stateID: .combinedSessionState)
         for down in [true, false] {
             guard let e = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else { continue }
             e.flags = flags
             e.setIntegerValueField(.eventSourceUserData, value: injectedMarker)
-            e.post(tap: .cghidEventTap)
+            e.postToPid(pid)
         }
     }
 
-    private static func moveCursorLeft(_ count: Int?) {
+    private static func moveCursorLeft(_ count: Int?, in pid: pid_t) {
         guard let count, count > 0 else { return }
-        for _ in 0..<min(count, 2000) { postKey(123) }                  // ←
+        for _ in 0..<min(count, 2000) { postKey(123, to: pid) }                  // ←
     }
 }

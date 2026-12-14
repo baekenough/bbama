@@ -157,9 +157,9 @@ struct FolderBrowseHeader: View {
         if let error = listing.error { return "· \(error)" }
         if listing.entries.isEmpty { return "· 빈 폴더" }
         if store.shownCount == 0 { return "· 일치하는 항목 없음" }
-        var text = "· \(store.shownCount)개"
-        if store.shownCount < listing.entries.count { text += " / 전체 \(listing.entries.count)개" }
-        if listing.truncated { text += " (앞 \(FolderBrowseLogic.listingCap)개만 읽음)" }
+        var text = "· \(store.shownCount.groupedString)개"
+        if store.shownCount < listing.entries.count { text += " / 전체 \(listing.entries.count.groupedString)개" }
+        if listing.truncated { text += " (앞 \(FolderBrowseLogic.listingCap.groupedString)개만 읽음)" }
         return text
     }
 }

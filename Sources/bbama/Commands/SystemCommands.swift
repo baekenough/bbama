@@ -160,7 +160,7 @@ final class SystemCommandProvider: NSObject, LauncherCommandProvider {
             subtitle = dark ? "지금은 다크 모드입니다" : "지금은 라이트 모드입니다"
         case .emptyTrash:
             if let count = environment.trashItemCount() {
-                subtitle = count == 0 ? "휴지통이 비어 있습니다" : "휴지통의 항목 \(count)개를 완전히 지웁니다"
+                subtitle = count == 0 ? "휴지통이 비어 있습니다" : "휴지통의 항목 \(count.groupedString)개를 완전히 지웁니다"
             }
         case .lockScreen:
             if !environment.isAccessibilityTrusted() {
@@ -218,7 +218,7 @@ final class SystemCommandProvider: NSObject, LauncherCommandProvider {
             rows.insert(LauncherCommand(
                 id: "system-eject-all",
                 section: section,
-                title: "디스크 \(volumes.count)개 모두 꺼내기",
+                title: "디스크 \(volumes.count.groupedString)개 모두 꺼내기",
                 subtitle: volumes.map(\.name).joined(separator: ", "),
                 icon: .symbol("eject.fill"),
                 tint: .blue,
@@ -309,7 +309,7 @@ struct SystemCommandExecutor: SystemCommandExecuting {
             if failed.isEmpty {
                 return SystemCommandResult(ok: true, message: paths.count == 1
                     ? "‘\((paths[0] as NSString).lastPathComponent)’를 꺼냈습니다"
-                    : "디스크 \(paths.count)개를 꺼냈습니다")
+                    : "디스크 \(paths.count.groupedString)개를 꺼냈습니다")
             }
             return SystemCommandResult(ok: false, message: "꺼내지 못했습니다 (사용 중일 수 있음): \(failed.joined(separator: ", "))")
         }

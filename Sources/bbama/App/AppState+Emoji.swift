@@ -32,6 +32,7 @@ enum EmojiPaste {
 
     /// Called right before the launcher activates bbama.
     static func capturePreviousApp() {
+        previousApp = nil
         guard let front = NSWorkspace.shared.frontmostApplication,
               front.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
         previousApp = front

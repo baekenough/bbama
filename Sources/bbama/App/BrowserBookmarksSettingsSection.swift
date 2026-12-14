@@ -73,13 +73,13 @@ struct BrowserBookmarksSettingsSection: View {
         var text: String
         switch info.bookmarks {
         case .notLoaded: text = "확인 전"
-        case .ok(let count): text = "북마크 \(count)개"
+        case .ok(let count): text = "북마크 \(count.groupedString)개"
         case .permissionDenied: text = "읽기 권한 없음 (시스템 설정 → 개인정보 보호 및 보안 → 전체 디스크 접근 권한)"
         case .failed: text = "북마크 파일을 읽지 못함"
         }
         if includeHistory, info.source.historyPath != nil {
             switch info.history {
-            case .ok(let count): text += " · 기록 \(count)개"
+            case .ok(let count): text += " · 기록 \(count.groupedString)개"
             case .permissionDenied, .failed: text += " · 기록 못 읽음"
             case .notLoaded: break
             }

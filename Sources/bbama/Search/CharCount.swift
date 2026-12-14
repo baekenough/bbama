@@ -63,23 +63,13 @@ struct CharCountStats: Equatable, Sendable {
     func rows(source: String?) -> [(expression: String, result: String)] {
         let p = source.map { "\($0) · " } ?? ""
         var out: [(String, String)] = [
-            ("\(p)공백 포함 (자)", Self.grouped(withSpaces)),
-            ("\(p)공백 제외 (자)", Self.grouped(withoutSpaces)),
-            ("\(p)바이트 (UTF-8)", Self.grouped(utf8Bytes)),
-            ("\(p)바이트 (한글 2·영문 1, 문자 단문 90바이트 기준)", Self.grouped(eucKRBytes)),
-            ("\(p)단어", Self.grouped(words)),
+            ("\(p)공백 포함 (자)", withSpaces.groupedString),
+            ("\(p)공백 제외 (자)", withoutSpaces.groupedString),
+            ("\(p)바이트 (UTF-8)", utf8Bytes.groupedString),
+            ("\(p)바이트 (한글 2·영문 1, 문자 단문 90바이트 기준)", eucKRBytes.groupedString),
+            ("\(p)단어", words.groupedString),
         ]
-        if lines > 1 { out.append(("\(p)줄", Self.grouped(lines))) }
+        if lines > 1 { out.append(("\(p)줄", lines.groupedString)) }
         return out.map { (expression: $0.0, result: $0.1) }
-    }
-
-    static func grouped(_ n: Int) -> String {
-        let digits = String(n.magnitude)
-        var out = ""
-        for (i, ch) in digits.enumerated() {
-            if i > 0 && (digits.count - i) % 3 == 0 { out.append(",") }
-            out.append(ch)
-        }
-        return n < 0 ? "-" + out : out
     }
 }

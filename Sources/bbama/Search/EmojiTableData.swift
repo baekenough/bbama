@@ -169,7 +169,7 @@ enum EmojiTableData {
 💫	어지러움	띠용|반짝반짝|별|별똥별|슈팅스타|어질어질|코믹	dizzy	comic|shining|shooting|star|stars
 💦	땀	곤란|당황|만화|물|삐질삐질|운동|코믹	sweat droplets	comic|drip|droplet|droplets|drops|splashing|squirt|sweat|water|wet|work|workout
 💨	달려나감	가버림|구름|달리기|만화|빠른|슝|연기|코믹|후다닥	dashing away	away|cloud|comic|dash|dashing|fart|fast|go|gone|gotta|running|smoke
-🕳️	구멍	검은 구멍	hole	
+🕳️	구멍	검은 구멍	hole\#t
 💬	말풍선	대화|대화창|만화|말|메시지|문자|풍선	speech balloon	balloon|bubble|comic|dialog|message|sms|speech|talk|text|typing
 👁️‍🗨️	말풍선 속 눈	눈|말풍선|목격자	eye in speech bubble	balloon|bubble|eye|speech|witness
 🗨️	왼쪽 말풍선	말|말풍선	left speech bubble	balloon|bubble|dialog|left|speech
@@ -860,15 +860,15 @@ enum EmojiTableData {
 🗾	일본 지도	일본|지도	map of Japan	Japan|map
 🧭	나침반	길찾기|네비게이션|오리엔티어링|자석	compass	direction|magnetic|navigation|orienteering
 🏔️	눈 덮인 산	눈|산|설산|추위	snow-capped mountain	cold|mountain|snow|snow-capped
-⛰️	산	산 정상	mountain	
+⛰️	산	산 정상	mountain\#t
 🌋	화산	볼케이노|산|자연|폭발	volcano	eruption|mountain|nature
 🗻	후지산	산|자연|후지	mount fuji	fuji|mount|mountain|nature
-🏕️	캠핑	텐트	camping	
+🏕️	캠핑	텐트	camping\#t
 🏖️	파라솔이 있는 해변	우산|파라솔|해변	beach with umbrella	beach|umbrella
-🏜️	사막	선인장|태양	desert	
+🏜️	사막	선인장|태양	desert\#t
 🏝️	사막 섬	사막|섬	desert island	desert|island
 🏞️	국립공원	공원|국립	national park	national|park
-🏟️	경기장	스타디움	stadium	
+🏟️	경기장	스타디움	stadium\#t
 🏛️	고전 양식의 건축물	건물|고전|고전 빌딩	classical building	building|classical
 🏗️	건물 공사	건물|공사|크래인	building construction	building|construction|crane
 🧱	벽돌	담벼락|모르타르|벽|빨간 벽돌|클레이	brick	bricks|clay|mortar|wall
@@ -901,7 +901,7 @@ enum EmojiTableData {
 🕍	시나고그	사원|유대교|유대인|종교	synagogue	Jew|Jewish|judaism|religion|temple
 ⛩️	신토 신사	신사|신토|일본 신사|종교	shinto shrine	religion|shinto|shrine
 🕋	카바	무슬림|움라|이슬람|종교|하즈	kaaba	hajj|islam|Muslim|religion|umrah
-⛲	분수	분수대	fountain	
+⛲	분수	분수대	fountain\#t
 ⛺	텐트	캠프|캠핑	tent	camping
 🌁	자욱한 안개	날씨|스모그|안개|안개 낀	foggy	fog
 🌃	밤하늘 별	밤|별|야경	night with stars	night|star|stars
@@ -1238,7 +1238,7 @@ enum EmojiTableData {
 📞	수화기	인터넷 전화|전화|전화기|커뮤니케이션	telephone receiver	communication|phone|receiver|telephone|voip
 📟	삐삐	커뮤니케이션|호출기	pager	communication
 📠	팩스	커뮤니케이션|팩스기|팩시밀리	fax machine	communication|fax|machine
-🔋	배터리	건전지|배터리 충전	battery	
+🔋	배터리	건전지|배터리 충전	battery\#t
 🪫	배터리 부족	방전|배터리|배터리 없음|전기|전원 없음|파워 부족	low battery	battery|drained|electronic|energy|low|power
 🔌	전기 플러그	전기|플러그	electric plug	electric|electricity|plug
 💻	노트북	PC|개인|랩탑|사무실|컴퓨터|피씨	laptop	computer|office|pc|personal
@@ -1275,7 +1275,7 @@ enum EmojiTableData {
 📘	파란색 책	교육|도서관|책|파란 책|파란색|판타지	blue book	blue|book|education|fantasy|library|reading
 📙	주황색 책	교육|도서관|독서|오렌지|오렌지색 책|책|판타지	orange book	book|education|fantasy|library|orange|reading
 📚	책 여러 권	공부|교육|도서관|독서|소설|지식|책|판타지|학교	books	book|education|fantasy|knowledge|library|novels|reading|school|study
-📓	공책	노트	notebook	
+📓	공책	노트	notebook\#t
 📒	노트	공책|원장|장부	ledger	notebook
 📃	안으로 말린 문서	말린|문서|페이지	page with curl	curl|document|page|paper
 📜	문서	두루마리|스크롤	scroll	paper
@@ -1308,12 +1308,12 @@ enum EmojiTableData {
 📭	표지가 내려간 열린 우편함	깃발이 내려진 열린 우편함|내려진|열린|우편함|편지|편지함	open mailbox with lowered flag	flag|lowered|mail|mailbox|open|postbox
 📮	우편함	우체국|우체통|편지	postbox	mail|mailbox
 🗳️	투표 용지가 있는 투표 상자	상자|투표|투표상자	ballot box with ballot	ballot|box
-✏️	연필	필기도구	pencil	
+✏️	연필	필기도구	pencil\#t
 ✒️	검은색 펜촉	펜|펜촉	black nib	black|nib|pen
 🖋️	만년필	펜|펜촉|필기도구	fountain pen	fountain|pen
 🖊️	펜	볼펜	pen	ballpoint
 🖌️	붓	페인트 브러쉬|페인트붓|페인팅	paintbrush	painting
-🖍️	크레용	크레파스	crayon	
+🖍️	크레용	크레파스	crayon\#t
 📝	메모	노트|메모장|메모지|미디어|소통|연필	memo	communication|media|notes|pencil
 💼	서류 가방	가방|사무실	briefcase	office
 📁	폴더	파일	file folder	file|folder
@@ -1330,7 +1330,7 @@ enum EmojiTableData {
 📋	클립보드	노트|클리핑|클립|할일	clipboard	do|list|notes
 📌	압정	콜라주|핀	pushpin	collage|pin
 📍	둥근 머리 핀	둥근 머리 압정|압정|지도|핀	round pushpin	location|map|pin|pushpin|round
-📎	클립	종이 클립	paperclip	
+📎	클립	종이 클립	paperclip\#t
 🖇️	이어져 있는 클립	연결된|클립|페이퍼 클립	linked paperclips	link|linked|paperclip|paperclips
 📏	자	수학|직각|직선자	straight ruler	angle|edge|math|ruler|straight|straightedge
 📐	삼각자	각|삼각형|수학|자	triangular ruler	angle|math|rule|ruler|set|slide|triangle|triangular

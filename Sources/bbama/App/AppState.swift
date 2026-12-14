@@ -69,7 +69,8 @@ enum LauncherRow: Identifiable {
     var documentId: Int64? {
         switch self {
         case .aiDocument(let doc): return doc.docId
-        case .instant(.document(let docId, _, _, _, _, _, _, _, _)): return docId
+        case .instant(.document(let docId, _, _, _, _, _, _, _, _)):
+            return FolderBrowseRows.isBrowseDocId(docId) ? nil : docId
         default: return nil
         }
     }
@@ -366,6 +367,9 @@ final class AppState: ObservableObject {
             return
         }
 
+        // "~/…" or "/…" naming an existing folder lists that folder (Alfred-style navigation).
+        if applyFolderBrowseRows(for: trimmed) { return }
+
         var nextRows: [LauncherRow] = []
         let showAIDocs = !lastAIRankedDocs.isEmpty && trimmed == lastAIQuery
 
@@ -591,7 +595,7 @@ final class AppState: ObservableObject {
                 onRequestHideLauncher?()
 
             case .document(let docId, let path, _, _, _, _, _, _, _):
-                openFile(path: path, docId: docId, revealInFinder: revealInFinder)
+                openFile(path: path, docId: FolderBrowseRows.isBrowseDocId(docId) ? nil : docId, revealInFinder: revealInFinder)
             }
         }
     }

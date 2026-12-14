@@ -203,6 +203,7 @@ struct LauncherView: View {
                         .padding(.bottom, 4)
                     }
 
+                    FolderBrowseHeader()
                     SearchFilterChipsBar(chips: state.activeSearchFilters)
 
                     if state.rows.isEmpty && !state.isAISearching {
@@ -246,6 +247,7 @@ struct LauncherView: View {
                     }
                 }
             }
+            .background(FolderBrowseKeyMonitor(state: state, isSuspended: fileActions.isOpen))
         }
     }
 
@@ -921,10 +923,12 @@ private struct LauncherRowView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    Text("· \(FolderRowText.docCountLabel(docCount))")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+                    if docCount >= 0 { // browsed folders (docCount -1) have no indexed-document count
+                        Text("· \(FolderRowText.docCountLabel(docCount))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
                 }
 
             case .app(_, _, let path, _, _):

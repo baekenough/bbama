@@ -12,6 +12,13 @@ struct WebSearchSettingsSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
+            Toggle("결과가 없을 때 웹 검색 보여주기", isOn: $settingsStore.settings.webSearchFallback.enabled)
+            Toggle("결과가 있어도 맨 아래에 웹 검색 보여주기", isOn: $settingsStore.settings.webSearchFallback.showWithResults)
+                .disabled(!settingsStore.settings.webSearchFallback.enabled)
+            Text("검색어만 입력해도 「결과 없을 때」에 체크한 검색이 위에서부터 나옵니다. ↩는 첫 번째, ⌘1~⌘9는 그 번호의 검색을 바로 엽니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
             ForEach($settingsStore.settings.webSearchKeywords) { $entry in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -26,6 +33,12 @@ struct WebSearchSettingsSection: View {
                             .frame(width: 80)
                         TextField("URL", text: $entry.urlTemplate, prompt: Text("https://example.com/search?q={query}"))
                             .labelsHidden()
+                        Toggle("결과 없을 때", isOn: $entry.showInFallback)
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
+                            .fixedSize()
+                            .disabled(!settingsStore.settings.webSearchFallback.enabled)
+                            .help("결과가 없을 때 이 검색을 보여주기")
                         Button(role: .destructive) {
                             let id = entry.id
                             settingsStore.settings.webSearchKeywords.removeAll { $0.id == id }

@@ -740,6 +740,9 @@ private struct LauncherRowView: View {
                     .frame(width: 30, height: 30)
             }
 
+        case .webSearch(let match) where WebSearchRowText.usesSiteStyle:
+            WebSearchSiteIcon(match: match)
+
         case .webSearch:
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -895,6 +898,12 @@ private struct LauncherRowView: View {
                 }
             }
 
+        case .webSearch(let match) where WebSearchRowText.usesSiteStyle:
+            Text(WebSearchRowText.detail(match))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
         case .webSearch(let match):
             Text("Enter를 눌러 브라우저에서 열기 · \(match.url.host ?? "")")
                 .font(.system(size: 11))
@@ -962,6 +971,15 @@ private struct LauncherRowView: View {
 
         case .instant(.document):
             EmptyView()
+
+        case .webSearch(let match) where WebSearchRowText.usesSiteStyle:
+            Text(WebSearchRowText.badge(match, isSelected: isSelected))
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(.blue)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.blue.opacity(0.12))
+                .clipShape(Capsule())
 
         case .webSearch:
             Text("웹 ↩")
@@ -1066,6 +1084,11 @@ private struct ShortcutMonitorView: NSViewRepresentable {
                 }
             }
 
+            // ⌘1…⌘9 -> open the Nth fallback web search (Alfred-style); passes through when there is none
+            if let number = WebSearchFallback.shortcutNumber(keyCode: event.keyCode, flags: flags),
+               state.openWebFallback(number: number) {
+                return nil
+            }
             if flags.contains(.command) {
                 switch event.keyCode {
                 case 16: // Cmd+Y -> Quick Look / text preview; Shift+Cmd+Y -> text preview for any indexed doc

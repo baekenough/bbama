@@ -8,6 +8,8 @@ struct WebSearchKeyword: Codable, Equatable, Hashable, Identifiable, Sendable {
     /// URL with a `{query}` placeholder, e.g. "https://www.google.com/search?q={query}".
     var urlTemplate: String
     var enabled: Bool = true
+    /// Offer this search when the launcher finds nothing (Alfred-style fallback).
+    var showInFallback: Bool = true
 
     static let placeholder = "{query}"
 
@@ -17,12 +19,14 @@ struct WebSearchKeyword: Codable, Equatable, Hashable, Identifiable, Sendable {
         WebSearchKeyword(keyword: "y", name: "유튜브", urlTemplate: "https://www.youtube.com/results?search_query={query}")
     ]
 
-    init(id: UUID = UUID(), keyword: String, name: String, urlTemplate: String, enabled: Bool = true) {
+    init(id: UUID = UUID(), keyword: String, name: String, urlTemplate: String, enabled: Bool = true,
+         showInFallback: Bool = true) {
         self.id = id
         self.keyword = keyword
         self.name = name
         self.urlTemplate = urlTemplate
         self.enabled = enabled
+        self.showInFallback = showInFallback
     }
 
     init(from decoder: Decoder) throws {
@@ -32,6 +36,7 @@ struct WebSearchKeyword: Codable, Equatable, Hashable, Identifiable, Sendable {
         name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
         urlTemplate = (try? c.decodeIfPresent(String.self, forKey: .urlTemplate)) ?? ""
         enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
+        showInFallback = (try? c.decodeIfPresent(Bool.self, forKey: .showInFallback)) ?? true
     }
 
     var normalizedKeyword: String {
@@ -81,6 +86,8 @@ struct WebSearchMatch: Equatable, Sendable {
     let name: String
     let text: String
     let url: URL
+    /// 1-based position among the fallback web searches (⌘1…⌘9); nil for a typed "<keyword> <text>" search.
+    var fallbackRank: Int? = nil
 }
 
 enum WebSearchMatcher {

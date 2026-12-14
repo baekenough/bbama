@@ -377,6 +377,7 @@ final class AppState: ObservableObject {
 
         // Entering a web keyword selects the browser action. Subsequent local
         // results must not undo an explicit selection within that search.
+        nextRows = withWebFallbackRows(nextRows, for: trimmed)
         var nextIndex = nextRows.indices.contains(selectedIndex) ? selectedIndex : 0
         if case .webSearch? = nextRows.first {
             if rows.first?.id != nextRows.first?.id {

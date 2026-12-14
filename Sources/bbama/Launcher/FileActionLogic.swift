@@ -17,6 +17,8 @@ struct FileActionTarget: Equatable {
 
 enum FileAction: String, CaseIterable, Identifiable {
     case open, openWith, reveal, copyFile, copyPath, rename, trash, share
+    /// Shows the file name in huge type (⌘L does the same from the list).
+    case largeType
 
     var id: String { rawValue }
 
@@ -27,6 +29,7 @@ enum FileAction: String, CaseIterable, Identifiable {
         case .reveal: "Finder에서 보기"
         case .copyFile: "파일 복사"
         case .copyPath: "경로 복사"
+        case .largeType: "크게 보기"
         case .rename: "이름 바꾸기…"
         case .trash: "휴지통으로 이동"
         case .share: "공유…"
@@ -41,6 +44,7 @@ enum FileAction: String, CaseIterable, Identifiable {
         case .reveal: "Finder에서 파일을 선택해 보여줍니다"
         case .copyFile: "카카오톡·슬랙·Finder에 ⌘V로 붙여넣기"
         case .copyPath: "전체 경로를 텍스트로 복사"
+        case .largeType: "파일 이름을 화면 가득 크게 (⌘L)"
         case .rename: "확장자는 그대로 둡니다"
         case .trash: "한 번 더 ↩를 눌러야 이동합니다"
         case .share: "AirDrop, 메일, 메시지 등"
@@ -54,6 +58,7 @@ enum FileAction: String, CaseIterable, Identifiable {
         case .reveal: "folder"
         case .copyFile: "doc.on.doc"
         case .copyPath: "link"
+        case .largeType: "textformat.size"
         case .rename: "pencil"
         case .trash: "trash"
         case .share: "square.and.arrow.up"
@@ -64,9 +69,9 @@ enum FileAction: String, CaseIterable, Identifiable {
     /// renaming or trashing an application bundle from a launcher is too easy to do by accident.
     /// A document that no longer exists on disk only offers its path.
     static func actions(for target: FileActionTarget, fileExists: Bool) -> [FileAction] {
-        guard fileExists else { return [.copyPath] }
-        if !target.canModify { return [.open, .reveal, .copyPath] }
-        return [.open, .openWith, .reveal, .copyFile, .copyPath, .rename, .trash, .share]
+        guard fileExists else { return [.copyPath, .largeType] }
+        if !target.canModify { return [.open, .reveal, .copyPath, .largeType] }
+        return [.open, .openWith, .reveal, .copyFile, .copyPath, .largeType, .rename, .trash, .share]
     }
 }
 

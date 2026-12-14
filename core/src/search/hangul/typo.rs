@@ -494,7 +494,7 @@ mod tests {
         assert!(evaluate("한영").is_empty());
     }
 
-    /// Through the real instant search: auto rows go last, forced rows first, documents stay on top.
+    /// Through the real instant search: auto rows go below a strong match, first when matches are weak; forced rows first.
     #[test]
     fn instant_search_places_rows() {
         use crate::models::{InstantItem, InstantSearchRequest};
@@ -517,6 +517,18 @@ mod tests {
         let items = run("dkssud");
         assert!(matches!(items.first(), Some(InstantItem::Document { .. })), "{items:?}");
         assert_eq!(items.last().and_then(calc).as_deref(), Some("안녕"));
+        // Only a weak body-text hit (no filename match): the conversion is what was meant, so it goes first.
+        let log = dir.join("logs_result.md");
+        std::fs::write(&log, "# log\n\nkey dkssudgktpdy value\n").unwrap();
+        let parsed = crate::parser::markdown::parse_native_file(&log, &dir).unwrap();
+        db.upsert_parsed_document(&parsed).unwrap();
+        let run = |q: &str| {
+            let req: InstantSearchRequest = serde_json::from_str(&format!("{{\"query\":{q:?},\"limit\":12}}")).unwrap();
+            crate::search::instant::instant_search(&db, &req).unwrap().items
+        };
+        let items = run("dkssudgktpdy");
+        assert_eq!(items.first().and_then(calc).as_deref(), Some("안녕하세요"), "{items:?}");
+        assert!(items.iter().any(|it| matches!(it, InstantItem::Document { .. })), "{items:?}");
         let items = run("한영 dkssud");
         assert_eq!(items.first().and_then(calc).as_deref(), Some("안녕"));
         assert!(run("notes").iter().all(|it| calc(it).is_none()));

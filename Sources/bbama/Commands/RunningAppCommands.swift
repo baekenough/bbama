@@ -77,8 +77,34 @@ final class RunningAppCommandProvider: NSObject, LauncherCommandProvider {
             out.append(((path as NSString).lastPathComponent as NSString).deletingPathExtension)
         }
         if let id = app.bundleID, let last = id.split(separator: ".").last { out.append(String(last)) }
+        if let id = app.bundleID?.lowercased() {
+            out.append(contentsOf: koreanAliases.first { id.hasPrefix($0.key) }?.value ?? [])
+        }
         return out
     }
+
+    /// Korean names people type for apps whose own name is English ("kill 크롬" → Google Chrome).
+    /// Keyed by bundle-ID prefix (lower-cased).
+    static let koreanAliases: [String: [String]] = [
+        "com.google.chrome": ["크롬"],
+        "com.microsoft.edgemac": ["엣지"],
+        "org.mozilla.firefox": ["파이어폭스"],
+        "com.apple.safari": ["사파리"],
+        "com.tinyspeck.slackmacgap": ["슬랙"],
+        "com.kakao.kakaotalkmac": ["카톡", "카카오톡"],
+        "notion.id": ["노션"],
+        "us.zoom.xos": ["줌"],
+        "com.hnc.discord": ["디스코드"],
+        "ru.keepcoder.telegram": ["텔레그램"],
+        "com.microsoft.excel": ["엑셀"],
+        "com.microsoft.word": ["워드"],
+        "com.microsoft.powerpoint": ["파워포인트", "피피티"],
+        "com.microsoft.teams": ["팀즈"],
+        "com.spotify.client": ["스포티파이"],
+        "com.figma.desktop": ["피그마"],
+        "com.microsoft.vscode": ["비주얼 스튜디오 코드", "브이에스코드"],
+        "com.naver.whale": ["웨일"],
+    ]
 
     /// A single character matches only the start of a name ("k" alone would be too noisy otherwise, but
     /// "kill k" should still offer KakaoTalk).

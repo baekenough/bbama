@@ -1,5 +1,5 @@
 //! Unit conversion rows for the launcher calculator (`1200mm`, `32인치`, `30평`, `1200x600x750mm`,
-//! `1200mm to inch`, `30평 제곱미터로`). Shown as calculator rows: Enter copies the result.
+//! `1200mm to inch`, `30평 제곱미터로`). Shown as 「단위 변환」 rows (`InstantItem::Tool`): Enter copies the result.
 //!
 //! Only a number followed by a known unit (optionally a dimension list and an explicit target) is handled,
 //! so plain numbers, amounts (`3천`, `1억2천`), dates (`12/30`) and VAT queries are left to their own modules.
@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn shows_up_as_calculator_rows_in_instant_search() {
+    fn shows_up_as_unit_rows_in_instant_search() {
         use crate::models::{InstantItem, InstantSearchRequest};
         let db = crate::db::Database::open_in_memory().unwrap();
         let run = |q: &str| -> Vec<String> {
@@ -348,18 +348,33 @@ mod tests {
                 .into_iter()
                 .filter_map(|i| match i {
                     InstantItem::Calculator { result, .. } => Some(result),
+                    InstantItem::Tool { tool, result, .. } if tool == "unit_convert" => Some(format!("unit:{result}")),
                     _ => None,
                 })
                 .collect()
         };
-        assert_eq!(run("1200mm"), vec!["120 cm", "47.2 in"]);
-        assert_eq!(run("30평"), vec!["99.17 ㎡"]);
+        assert_eq!(run("1200mm"), vec!["unit:120 cm", "unit:47.2 in"]);
+        assert_eq!(run("30평"), vec!["unit:99.17 ㎡"]);
         // Other calculator modules keep their own rows and are not joined by unit rows.
         assert_eq!(run("1+1"), vec!["2"]);
         assert_eq!(run("3천"), crate::search::money::evaluate("3천").into_iter().map(|r| r.1).collect::<Vec<_>>());
         assert_eq!(run("1298000 부가세").len(), 3);
         // Extension filters show documents only.
         assert!(run("1200mm .pdf").is_empty());
+    }
+
+    #[test]
+    fn unit_rows_serialize_as_tool_rows() {
+        let row = crate::models::InstantItem::Tool {
+            tool: "unit_convert".into(),
+            expression: "1200 mm → 센티미터".into(),
+            result: "120 cm".into(),
+            score: 1998.0,
+        };
+        let json: serde_json::Value = serde_json::to_value(&row).unwrap();
+        assert_eq!(json["kind"], "tool");
+        assert_eq!(json["tool"], "unit_convert");
+        assert_eq!(json["result"], "120 cm");
     }
 
     #[test]

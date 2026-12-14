@@ -279,6 +279,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var maxFileSizeMB: Int = 50
     /// Launcher currency conversion with Hana Bank rates ("100 eur"). Off by default because it uses the network.
     var currencyConversionEnabled: Bool = false
+    /// "맞춤법 <문장>" in the launcher. Defaults to the offline macOS checker; Naver (online) is opt-in.
+    var spellCheckEngine: SpellCheckEngine = .local
     var autoBuildCards: Bool = false
     var cardBatchSize: Int = 15
     /// Replace 주민·사업자·법인·계좌·카드·전화번호 and e-mail addresses with tokens before text is sent to AI.
@@ -304,6 +306,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         codexSearchModel = field(.codexSearchModel, codexSearchModel)
         codexCardModel = field(.codexCardModel, codexCardModel)
         maskSensitiveForAI = field(.maskSensitiveForAI, maskSensitiveForAI)
+        spellCheckEngine = field(.spellCheckEngine, spellCheckEngine)
         aiExcludedDirs = field(.aiExcludedDirs, aiExcludedDirs)
         claudeBaseURL = field(.claudeBaseURL, claudeBaseURL)
         codexBaseURL = field(.codexBaseURL, codexBaseURL)

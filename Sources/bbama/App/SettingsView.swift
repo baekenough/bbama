@@ -157,6 +157,8 @@ struct SettingsView: View {
                     .padding(.top, 4)
                 }
             }
+            SpellCheckSettingsSection(settingsStore: settingsStore)
+
             // Opt-in currency conversion (uses the network only while it is on).
             CurrencySettingsSection(settingsStore: settingsStore)
 

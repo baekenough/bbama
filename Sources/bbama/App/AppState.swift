@@ -350,6 +350,8 @@ final class AppState: ObservableObject {
         if showAIDocs {
             nextRows.append(contentsOf: lastAIRankedDocs.map { .aiDocument($0) })
         }
+        // "맞춤법 <문장>": corrected sentence + individual fixes, right under any AI results.
+        nextRows = withSpellCheckRows(nextRows, for: trimmed)
 
         // "<keyword> <text>" (e.g. "n 견적서") offers a web search as the first row;
         // after an explicit AI search it goes below the AI results so Enter still opens the top AI match.

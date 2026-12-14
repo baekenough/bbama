@@ -511,7 +511,7 @@ mod tests {
             crate::search::instant::instant_search(&db, &req).unwrap().items
         };
         let calc = |it: &InstantItem| match it {
-            InstantItem::Calculator { result, .. } => Some(result.clone()),
+            InstantItem::Tool { tool, result, .. } if tool == "hangul_typo" => Some(result.clone()),
             _ => None,
         };
         let items = run("dkssud");

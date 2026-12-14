@@ -131,7 +131,7 @@ pub fn instant_search(
     items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     items.truncate(limit);
 
-    // 3b. 한/영 오타 변환 (dkssudgktpdy -> 안녕하세요, ㅗ디ㅣㅐ -> hello) as calculator rows (Enter copies).
+    // 3b. 한/영 오타 변환 (dkssudgktpdy -> 안녕하세요, ㅗ디ㅣㅐ -> hello) as 「한/영 변환」 rows (Enter copies).
     //     Detected typos go below the ranked results so Enter keeps opening the best match;
     //     `한영 …` / `ko …` asks for the conversion explicitly and puts it first.
     if exts.is_empty() {
@@ -141,7 +141,7 @@ pub fn instant_search(
             items.truncate(limit.saturating_sub(typo_rows.len()));
             for (expression, result) in typo_rows {
                 let score = if forced { 2001.0 } else { 0.0 };
-                let row = (score, InstantItem::Calculator { expression, result, score });
+                let row = (score, InstantItem::Tool { tool: "hangul_typo".into(), expression, result, score });
                 if forced { items.insert(0, row) } else { items.push(row) }
             }
         }

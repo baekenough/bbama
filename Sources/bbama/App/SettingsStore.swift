@@ -261,6 +261,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     /// Optional local AI gateway addresses (ocx, magpie, ...). Empty = previous behavior, nothing extra is passed to the CLI.
     var claudeBaseURL: String = ""
     var codexBaseURL: String = ""
+    /// Alfred-style snippets (off by default). The snippet texts live in snippets.json, not here.
+    var snippets = SnippetSettings()
 
     /// Show folders (e.g. `02.위탁`) in launcher results next to documents and apps.
     var searchFolders: Bool = true
@@ -310,6 +312,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         claudeCardModel = field(.claudeCardModel, claudeCardModel)
         codexSearchModel = field(.codexSearchModel, codexSearchModel)
         codexCardModel = field(.codexCardModel, codexCardModel)
+        snippets = field(.snippets, snippets)
         maskSensitiveForAI = field(.maskSensitiveForAI, maskSensitiveForAI)
         spellCheckEngine = field(.spellCheckEngine, spellCheckEngine)
         aiExcludedDirs = field(.aiExcludedDirs, aiExcludedDirs)

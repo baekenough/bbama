@@ -266,6 +266,7 @@ struct LauncherView: View {
         case .clipboard: return "클립보드 기록"
         case .aiDocument: return "AI 자연어 추천"
         case .webSearch: return "웹 검색"
+        case .snippet: return "스니펫"
         case .instant(let item):
             switch item {
             case .calculator: return "계산기"
@@ -715,6 +716,9 @@ private struct LauncherRowView: View {
         case .clipboard(let entry):
             ClipboardRowViews.icon(entry, appScanner: appScanner)
 
+        case .snippet(let match):
+            SnippetRowViews.icon(match)
+
         case .aiDocument(let doc):
             Image(nsImage: appScanner.icon(for: doc.path))
                 .resizable()
@@ -782,6 +786,9 @@ private struct LauncherRowView: View {
 
         case .clipboard(let entry):
             ClipboardRowViews.title(entry)
+
+        case .snippet(let match):
+            SnippetRowViews.title(match)
 
         case .aiDocument(let doc):
             HStack(spacing: 6) {
@@ -855,6 +862,9 @@ private struct LauncherRowView: View {
 
         case .clipboard(let entry):
             ClipboardRowViews.detail(entry)
+
+        case .snippet(let match):
+            SnippetRowViews.detail(match)
 
         case .aiDocument(let doc):
             VStack(alignment: .leading, spacing: 2) {
@@ -959,6 +969,9 @@ private struct LauncherRowView: View {
 
         case .clipboard:
             ClipboardRowViews.badge(pasteOnEnter: ClipboardMonitor.pasteOnEnterForBadge)
+
+        case .snippet(let match):
+            SnippetRowViews.badge(match)
 
         case .aiDocument(let doc):
             HStack(spacing: 4) {

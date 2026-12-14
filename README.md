@@ -139,7 +139,9 @@ Dev builds share the release app's bundle identifier (`com.sangyi.bbama`). If yo
 | `Enter` | Open the file / launch the app |
 | `⌘Enter` | Reveal in Finder |
 | `⌘Y` | Quick Look preview |
-| `⌘C` | Copy path |
+| `⌘C` | Copy path or bookmark URL |
+| `⌘L` / `⇧⌘L` | Show the selection or result in large type / show the entire query |
+| `⌘1`–`⌘9` | Open a numbered web search when shown |
 | `Tab` | Run AI natural-language search |
 | `⇧Tab` | Run AI search, bypassing the cache |
 
@@ -155,9 +157,28 @@ Dev builds share the release app's bundle identifier (`com.sangyi.bbama`). If yo
    - Only http(s) URLs are accepted. Invalid input shows an inline error and the CLI is not run.
    - AI search cache entries are kept separate per gateway.
 
+### Launcher tools
+
+| Type | What happens |
+| --- | --- |
+| `~/Documents/` or `/Applications/` | Browse a folder. Press → to enter a folder and ← to go up. |
+| `bm 검색어` | Search browser bookmarks locally. Chromium history is opt-in under **인덱싱**. |
+| `:하트` or `;keyword` | Paste an emoji or saved snippet into the previous app. Use ⌘Enter to copy only. Automatic snippet expansion in other apps is off by default. |
+| `wc 안녕하세요` or `글자수` | Count the typed text or, with no argument, the clipboard text. |
+| `맞춤법 문장` | Check spelling on this Mac. If you opt into Naver in **일반**, typed text is sent after a pause. The bare keyword always checks clipboard text locally. |
+| `dkssud`, `한영 hello`, `30평`, `10kg` | Convert a keyboard-layout typo or a measurement. Enter copies the result. |
+| `택배 6894-1234-5678` | Choose a carrier and press Enter to open the tracking page. |
+| `sc 이름` or `단축어 이름` | Run a macOS Shortcut. Option-Enter passes text after the name as input. |
+| `quit 앱이름` | Request that an app quit. Force quitting requires two Option-Enter presses. |
+| `잠금`, `잠자기`, `꺼내기`, `재시작` | Run a system command. Restart, shutdown, logout and emptying Trash require a second Enter within five seconds. |
+
+When a normal search has no results, bbama offers web searches in the order configured under **일반 → 웹 검색 키워드**. Opening a web result sends the query to that site. Turn off fallback searches there if you prefer.
+
+Paste automation and the screen-lock shortcut require Accessibility permission. macOS may also ask for Automation permission when you run a system command. You can disable system commands, app quitting and Shortcuts individually under **일반 → 런처 명령**.
+
 ## Data location
 
-Settings (`settings.json`) and the index database (`index.db`) are stored under `~/Library/Application Support/bbama/`.
+Settings (`settings.json`), snippets (`snippets.json`) and the index database (`index.db`) are stored under `~/Library/Application Support/bbama/`.
 
 ## Project layout
 
@@ -177,6 +198,8 @@ bbama/
 ## Third-party software
 
 bbama bundles [Bun](https://github.com/oven-sh/bun), which is MIT licensed. See its [license](https://github.com/oven-sh/bun/blob/main/LICENSE.md).
+
+The emoji search table uses [Unicode CLDR annotations](https://github.com/unicode-org/cldr-json) and Unicode emoji data under the [Unicode License v3](docs/UNICODE-LICENSE.txt).
 
 ## License
 

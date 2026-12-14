@@ -57,6 +57,7 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources/workers"
 
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
+cp "$ROOT_DIR/docs/UNICODE-LICENSE.txt" "$APP_BUNDLE/Contents/Resources/"
 # Bundled Bun runtime: copied byte-for-byte so Oven's Developer ID signature stays intact.
 # It is never re-signed below.
 cp "$BUN_BIN" "$APP_BUNDLE/Contents/MacOS/bun"
@@ -146,7 +147,7 @@ assert_ascii_paths "$APP_BUNDLE" || exit 1
 # Oven's signature, entitlements (JIT) and hardened runtime settings.
 if [ "$SIGN_ID" = "-" ]; then
     echo "[6/6] Applying ad-hoc code signature & verifying..."
-    codesign --force --sign - "$APP_BUNDLE"
+    codesign --force --sign - --entitlements "$ROOT_DIR/scripts/bbama.entitlements" "$APP_BUNDLE"
 else
     echo "[6/6] Signing with '$SIGN_ID' (hardened runtime + timestamp) & verifying..."
     # Nested Mach-O code (native node modules, dylibs) under Contents/Resources first.
@@ -162,7 +163,7 @@ else
         esac
     done < <(find "$APP_BUNDLE/Contents/Resources" -type f -print0)
     echo "    signed ${SIGNED_COUNT} nested Mach-O file(s)"
-    codesign --force --sign "$SIGN_ID" --options runtime --timestamp "$APP_BUNDLE"
+    codesign --force --sign "$SIGN_ID" --options runtime --timestamp --entitlements "$ROOT_DIR/scripts/bbama.entitlements" "$APP_BUNDLE"
 fi
 
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"

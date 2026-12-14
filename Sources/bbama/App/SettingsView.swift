@@ -38,6 +38,9 @@ struct SettingsView: View {
             ClipboardSettingsTab(settingsStore: settingsStore, monitor: state.clipboardHistory)
                 .tabItem { Label("클립보드", systemImage: "doc.on.clipboard") }
 
+            SnippetSettingsTab(settingsStore: settingsStore, center: SnippetCenter.shared)
+                .tabItem { Label("스니펫", systemImage: "text.insert") }
+
             diagnosticsTab
                 .tabItem { Label("상태 · 캐시", systemImage: "chart.bar.doc.horizontal") }
 

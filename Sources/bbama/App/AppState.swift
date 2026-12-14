@@ -7,6 +7,7 @@ enum LauncherRow: Identifiable {
     case aiTrigger(query: String, providerLabel: String)
     case aiDocument(RankedAIDocument)
     case clipboard(ClipboardEntry)
+    case snippet(SnippetMatch)
     case instant(InstantItemDTO)
     case webSearch(WebSearchMatch)
 
@@ -17,6 +18,7 @@ enum LauncherRow: Identifiable {
         case .aiDocument(let doc): return doc.id
         case .instant(let item): return item.id
         case .clipboard(let entry): return "clipboard-\(entry.id.uuidString)"
+        case .snippet(let match): return "snippet-\(match.id)"
         }
     }
 
@@ -32,6 +34,7 @@ enum LauncherRow: Identifiable {
             case .document(_, let path, _, _, _, _, _, _, _): return path
             }
         case .clipboard: return nil
+        case .snippet: return nil
         }
     }
 
@@ -145,6 +148,7 @@ final class AppState: ObservableObject {
             addLog("코어 초기화 실패: \(error.localizedDescription)", isError: true)
         }
         clipboardHistory.bind(to: store)
+        SnippetCenter.shared.bind(to: store)
 
         store.$settings
             .map(\.activeHotkey)
@@ -320,6 +324,13 @@ final class AppState: ObservableObject {
     }
 
     private func rebuildRows(for trimmed: String, instantItems: [InstantItemDTO], suggestAI: Bool) {
+        // ";계좌" / "sn 계좌" shows only snippets while they are turned on.
+        if let snippetRows = snippetRows(for: trimmed) {
+            self.rows = snippetRows
+            if selectedIndex >= rows.count { selectedIndex = 0 }
+            return
+        }
+
         // "cb" / "클립" (+ search text) shows only the clipboard history while it is turned on.
         if clipboardHistory.isEnabled, let clipQuery = ClipboardSearch.parse(trimmed) {
             self.rows = clipboardHistory.search(clipQuery).map { .clipboard($0) }
@@ -385,6 +396,7 @@ final class AppState: ObservableObject {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let orch = searchOrchestrator else { return }
         if clipboardHistory.isEnabled && ClipboardSearch.parse(trimmed) != nil { return }
+        if SnippetCenter.shared.isLauncherQuery(trimmed) { return }
 
         cancelAISearch()
         inFlightAIQuery = trimmed
@@ -477,6 +489,9 @@ final class AppState: ObservableObject {
             case .copiedNeedsAccessibility:
                 addLog("클립보드 기록을 복사했습니다. 자동 붙여넣기는 손쉬운 사용 권한이 필요합니다 (⌘V로 붙여넣기).")
             }
+
+        case .snippet(let match):
+            activateSnippet(match, copyOnly: revealInFinder)
 
         case .aiDocument(let doc):
             openFile(path: doc.path, docId: doc.docId, revealInFinder: revealInFinder)

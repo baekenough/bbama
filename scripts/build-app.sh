@@ -131,6 +131,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>런처의 시스템 명령(로그아웃·재시작·시스템 종료·휴지통 비우기·다크 모드 전환)을 실행하려면 loginwindow, Finder, System Events에 명령을 보내야 합니다.</string>
 </dict>
 </plist>
 PLIST

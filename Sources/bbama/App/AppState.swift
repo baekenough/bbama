@@ -384,6 +384,7 @@ final class AppState: ObservableObject {
             nextRows.append(contentsOf: instantRows)
         }
         nextRows = withCurrencyRows(nextRows, for: trimmed)
+        nextRows = withParcelRows(nextRows, for: trimmed)
 
         // Entering a web keyword selects the browser action. Subsequent local
         // results must not undo an explicit selection within that search.

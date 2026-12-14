@@ -164,6 +164,8 @@ struct SettingsView: View {
 
             DuplicateCollapseSettingsSection(settings: $settingsStore.settings)
 
+            ParcelTrackingSettingsSection(settingsStore: settingsStore)
+
             Section("시작 옵션") {
                 Toggle("로그인 시 bbama 자동 실행", isOn: Binding(
                     get: { ui.loginItemStatus == .enabled },

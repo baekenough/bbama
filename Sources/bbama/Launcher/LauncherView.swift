@@ -279,6 +279,7 @@ struct LauncherView: View {
                     ? "최근 문서"
                     : "로컬 문서"
             }
+        case .emoji: return "이모지"
         }
     }
 
@@ -773,6 +774,9 @@ private struct LauncherRowView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.blue)
             }
+
+        case .emoji(let match):
+            EmojiRowViews.icon(match)
         }
     }
 
@@ -852,6 +856,9 @@ private struct LauncherRowView: View {
             Text("\(match.name)에서 ‘\(match.text)’ 검색")
                 .font(.system(size: 13.5, weight: .semibold))
                 .lineLimit(1)
+
+        case .emoji(let match):
+            EmojiRowViews.title(match)
         }
     }
 
@@ -959,6 +966,9 @@ private struct LauncherRowView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+
+        case .emoji(let match):
+            EmojiRowViews.detail(match)
         }
     }
 
@@ -1048,6 +1058,9 @@ private struct LauncherRowView: View {
                 .padding(.vertical, 3)
                 .background(Color.blue.opacity(0.12))
                 .clipShape(Capsule())
+
+        case .emoji:
+            EmojiRowViews.badge()
         }
     }
 

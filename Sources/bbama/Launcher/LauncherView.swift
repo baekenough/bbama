@@ -264,6 +264,7 @@ struct LauncherView: View {
         case .aiTrigger: return nil
         case .clipboard: return "클립보드 기록"
         case .aiDocument: return "AI 자연어 추천"
+        case .bookmark(let bookmark): return BookmarkRowViews.sectionTitle(bookmark)
         case .webSearch: return "웹 검색"
         case .instant(let item):
             switch item {
@@ -714,6 +715,9 @@ private struct LauncherRowView: View {
                 .resizable()
                 .frame(width: 30, height: 30)
 
+        case .bookmark(let bookmark):
+            BookmarkRowViews.icon(bookmark)
+
         case .instant(let item):
             switch item {
             case .calculator:
@@ -771,6 +775,9 @@ private struct LauncherRowView: View {
                     .lineLimit(1)
                 extBadge(doc.ext)
             }
+
+        case .bookmark(let bookmark):
+            BookmarkRowViews.title(bookmark)
 
         case .instant(let item):
             switch item {
@@ -838,6 +845,9 @@ private struct LauncherRowView: View {
                         .lineLimit(1)
                 }
             }
+
+        case .bookmark(let bookmark):
+            BookmarkRowViews.detail(bookmark)
 
         case .instant(let item):
             switch item {
@@ -932,6 +942,9 @@ private struct LauncherRowView: View {
             .background((doc.fromCache ? Color.green : Color.purple).opacity(0.14))
             .clipShape(Capsule())
             .help(doc.fromCache ? "로컬 캐시 히트 (0토큰)" : "AI 의미 매칭 신뢰도")
+
+        case .bookmark(let bookmark):
+            BookmarkRowViews.badge(bookmark)
 
         case .instant(.app):
             Text("앱")
@@ -1081,6 +1094,7 @@ private struct ShortcutMonitorView: NSViewRepresentable {
                         state.copySelectedPath()
                         return nil
                     }
+                    if state.copySelectedBookmarkURL() { return nil }
                 default:
                     break
                 }

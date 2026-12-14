@@ -154,7 +154,8 @@ private final class TestPasteboard: ClipboardPasteboard {
 
 @main
 struct LauncherTests {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
+        try await runLauncherFeatureTests()
         try testLaunchAtLogin()
         testGroupedCounts()
         try testWebFallback()

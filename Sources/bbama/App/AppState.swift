@@ -314,6 +314,8 @@ final class AppState: ObservableObject {
 
     private func performInstantSearch(for text: String) async {
         guard let orch = searchOrchestrator else { return }
+        // Counting needs no document search (the text can be a whole pasted page).
+        if CharCountQuery.parse(text) != nil { return }
         let targetTrimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let res = try await orch.instantSearch(query: text, apps: appScanner.apps, limit: 12)
@@ -332,6 +334,12 @@ final class AppState: ObservableObject {
         // "cb" / "클립" (+ search text) shows only the clipboard history while it is turned on.
         if clipboardHistory.isEnabled, let clipQuery = ClipboardSearch.parse(trimmed) {
             self.rows = clipboardHistory.search(clipQuery).map { .clipboard($0) }
+            if selectedIndex >= rows.count { selectedIndex = 0 }
+            return
+        }
+        // "글자수 <text>" / "wc <text>" (or the clipboard text) shows only the counts.
+        if let countRows = charCountRows() {
+            self.rows = countRows
             if selectedIndex >= rows.count { selectedIndex = 0 }
             return
         }
@@ -393,6 +401,7 @@ final class AppState: ObservableObject {
     func triggerAISearch(bypassCache: Bool = false) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let orch = searchOrchestrator else { return }
+        if CharCountQuery.parse(query) != nil { return }
         if clipboardHistory.isEnabled && ClipboardSearch.parse(trimmed) != nil { return }
 
         cancelAISearch()

@@ -1,6 +1,6 @@
 # bbama — 시스템 아키텍처 및 상세 설계서
 
-이 문서는 [PRD.md](file:///Users/sangyi/workspace/private/bbama/docs/PRD.md)의 요구사항을 **Swift 6 네이티브 UI + Rust 코어(`bbama-core` 정적 라이브러리) + Zero-Idle 온디맨드 워커** 구조로 구현하기 위한 기술 아키텍처, FFI 경계, 데이터 스키마 및 검색 파이프라인을 정의합니다.
+이 문서는 [PRD.md](PRD.md)의 요구사항을 **Swift 6 네이티브 UI + Rust 코어(`bbama-core` 정적 라이브러리) + Zero-Idle 온디맨드 워커** 구조로 구현하기 위한 기술 아키텍처, FFI 경계, 데이터 스키마 및 검색 파이프라인을 정의합니다.
 
 ---
 
@@ -318,8 +318,8 @@ CREATE TABLE card_hash_cache (
   ```json
   {
     "files": [
-      "/Users/sangyi/Documents/2025/견적서.hwpx",
-      "/Users/sangyi/Documents/2025/보고서.pdf"
+      "/Users/me/Documents/2025/견적서.hwpx",
+      "/Users/me/Documents/2025/보고서.pdf"
     ],
     "maxChars": 40000
   }
@@ -327,7 +327,7 @@ CREATE TABLE card_hash_cache (
 - **출력 (`stdout`, 파일당 1줄 NDJSON)**:
   ```json
   {
-    "path": "/Users/sangyi/Documents/2025/견적서.hwpx",
+    "path": "/Users/me/Documents/2025/견적서.hwpx",
     "success": true,
     "title": "서버 증설 견적서",
     "toc": ["1. 개요", "2. 품목별 단가", "3. 납품 조건"],

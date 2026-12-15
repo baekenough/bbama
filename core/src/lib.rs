@@ -127,8 +127,11 @@ pub extern "C" fn bbama_open(db_path: *const c_char) -> *mut BbamaCore {
     }
 }
 
+/// # Safety
+/// A non-null handle must come from bbama_open, be closed exactly once,
+/// and have no calls in progress or pending when it is closed.
 #[unsafe(no_mangle)]
-pub extern "C" fn bbama_close(core: *mut BbamaCore) {
+pub unsafe extern "C" fn bbama_close(core: *mut BbamaCore) {
     if !core.is_null() {
         let _ = std::panic::catch_unwind(|| unsafe {
             drop(Box::from_raw(core));
@@ -136,8 +139,10 @@ pub extern "C" fn bbama_close(core: *mut BbamaCore) {
     }
 }
 
+/// # Safety
+/// Pass null or an unmodified, owned response returned by this library, once.
 #[unsafe(no_mangle)]
-pub extern "C" fn bbama_free_string(ptr: *mut c_char) {
+pub unsafe extern "C" fn bbama_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         let _ = std::panic::catch_unwind(|| unsafe {
             drop(CString::from_raw(ptr));
@@ -145,8 +150,11 @@ pub extern "C" fn bbama_free_string(ptr: *mut c_char) {
     }
 }
 
+/// # Safety
+/// The handle from bbama_open must remain live throughout this call.
+/// Non-null strings must be readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn bbama_scan_diff(
+pub unsafe extern "C" fn bbama_scan_diff(
     core: *mut BbamaCore,
     root_path: *const c_char,
     config_json: *const c_char,
@@ -187,8 +195,11 @@ pub extern "C" fn bbama_scan_diff(
     }
 }
 
+/// # Safety
+/// The handle from bbama_open must remain live throughout this call.
+/// Both paths must be readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn bbama_index_native_file(
+pub unsafe extern "C" fn bbama_index_native_file(
     core: *mut BbamaCore,
     file_path: *const c_char,
     home_path: *const c_char,
@@ -402,6 +413,11 @@ pub extern "C" fn bbama_get_failed_documents(core: *mut BbamaCore, limit: i32) -
     with_read_db(core, |db| {
         db.get_failed_documents(limit).map_err(|e| e.to_string())
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bbama_maintain_index(core: *mut BbamaCore, force: i32) -> *mut c_char {
+    with_write_db(core, |db| db.maintain(force != 0).map_err(|e| e.to_string()))
 }
 
 #[unsafe(no_mangle)]
@@ -773,14 +789,14 @@ mod tests {
         let up_ptr = bbama_upsert_parsed_doc(core, json.as_ptr());
         let up: serde_json::Value =
             serde_json::from_str(unsafe { CStr::from_ptr(up_ptr) }.to_str().unwrap()).unwrap();
-        bbama_free_string(up_ptr);
+        unsafe { bbama_free_string(up_ptr) };
         let doc_id = up["data"]["doc_id"].as_i64().unwrap();
 
         // max_chars above the hard ceiling is clamped.
         let ptr = bbama_get_document_text(core, doc_id, i32::MAX);
         let v: serde_json::Value =
             serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
-        bbama_free_string(ptr);
+        unsafe { bbama_free_string(ptr) };
         assert_eq!(v["ok"], true);
         assert_eq!(v["data"]["truncated"], true);
         assert_eq!(v["data"]["returned_chars"].as_u64().unwrap() as usize, DOCUMENT_TEXT_MAX_CHARS);
@@ -790,16 +806,16 @@ mod tests {
         let ptr = bbama_get_document_text(core, 424242, 100);
         let v: serde_json::Value =
             serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
-        bbama_free_string(ptr);
+        unsafe { bbama_free_string(ptr) };
         assert_eq!(v["ok"], true);
         assert_eq!(v["data"]["found"], false);
         let ptr = bbama_get_document_text(std::ptr::null_mut(), 1, 100);
         let v: serde_json::Value =
             serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
-        bbama_free_string(ptr);
+        unsafe { bbama_free_string(ptr) };
         assert_eq!(v["ok"], false);
 
-        bbama_close(core);
+        unsafe { bbama_close(core) };
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

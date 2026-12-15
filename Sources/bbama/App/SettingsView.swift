@@ -468,6 +468,11 @@ struct SettingsView: View {
                     }
                 }
 
+                Button(state.isMaintaining ? "DB 정리 중…" : "DB 최적화") {
+                    Task { await state.maintainIndex(force: true) }
+                }
+                .disabled(state.isScanning || state.isBuildingCards || state.isMaintaining || state.core == nil)
+
                 Button("AI 캐시 비우기") {
                     Task { await state.clearAICache() }
                 }

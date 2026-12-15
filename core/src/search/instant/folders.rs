@@ -13,8 +13,8 @@
 //! outside the home folder are handled the same way from their first path component.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use crate::db::{Database, DbResult};
 use crate::models::InstantItem;
@@ -99,34 +99,20 @@ pub fn search_folders(db: &Database, query: &str, max: usize) -> DbResult<Vec<(f
     Ok(hits)
 }
 
-type FolderCacheKey = (PathBuf, i64, i64, f64);
-static FOLDER_CACHE: Mutex<Option<(FolderCacheKey, Arc<Vec<FolderEntry>>)>> = Mutex::new(None);
+pub(crate) type FolderCache = Option<(i64, Arc<Vec<FolderEntry>>)>;
 
-/// [`collect_folders`], rebuilt only when the documents table changed (row count, newest id or the
-/// latest `indexed_at`, which moves on every insert, re-parse and failure record). In-memory
-/// databases (tests) are never cached.
+// Cache per connection. Re-reading a single revision avoids a full document
+// scan for each keypress and cannot mix folders from different databases.
 fn cached_folders(db: &Database) -> DbResult<Arc<Vec<FolderEntry>>> {
-    if db.path.as_os_str() == ":memory:" {
-        return Ok(Arc::new(collect_folders(db)?));
+    let revision = db.catalog_version()?;
+    if let Some((cached, entries)) = &*db.folders.borrow()
+        && *cached == revision
+    {
+        return Ok(Arc::clone(entries));
     }
-    let (count, max_id, max_indexed): (i64, i64, f64) = db.conn.query_row(
-        "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(indexed_at), 0) FROM documents WHERE parse_status = 'ok'",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    let key: FolderCacheKey = (db.path.clone(), count, max_id, max_indexed);
-    if let Ok(guard) = FOLDER_CACHE.lock() {
-        if let Some((k, v)) = guard.as_ref() {
-            if *k == key {
-                return Ok(Arc::clone(v));
-            }
-        }
-    }
-    let fresh = Arc::new(collect_folders(db)?);
-    if let Ok(mut guard) = FOLDER_CACHE.lock() {
-        *guard = Some((key, Arc::clone(&fresh)));
-    }
-    Ok(fresh)
+    let entries = Arc::new(collect_folders(db)?);
+    *db.folders.borrow_mut() = Some((revision, Arc::clone(&entries)));
+    Ok(entries)
 }
 
 /// Strips leading numbering / punctuation used to sort folders: `02.위탁` -> `위탁`, `01. 라보엘` -> `라보엘`.

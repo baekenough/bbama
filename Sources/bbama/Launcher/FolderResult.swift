@@ -56,6 +56,12 @@ struct TolerantInstantSearchResponse: Decodable {
     let response: InstantSearchResponseDTO
 
     init(from decoder: Decoder) throws {
+        // The bundled core normally returns only known item kinds. Avoid
+        // decoding and re-encoding the entire response on each keystroke.
+        if let decoded = try? InstantSearchResponseDTO(from: decoder) {
+            response = decoded
+            return
+        }
         var tree = try JSONValue(from: decoder)
         if case .object(var obj) = tree, case .array(let items)? = obj["items"] {
             let encoder = JSONEncoder()

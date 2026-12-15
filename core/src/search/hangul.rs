@@ -126,18 +126,8 @@ pub fn fuzzy_score(query: &str, target: &str) -> Option<f64> {
     }
     let t = target.to_lowercase();
 
-    // 1. Exact match
-    if t == q {
-        return Some(1000.0);
-    }
-    // 2. Prefix match
-    if t.starts_with(&q) {
-        return Some(850.0 - (t.chars().count() as f64 * 0.5));
-    }
-    // 3. Direct substring match
-    if let Some(pos) = t.find(&q) {
-        let bonus = if pos == 0 { 100.0 } else { 0.0 };
-        return Some(700.0 + bonus - (pos as f64 * 2.0));
+    if let Some(score) = literal(&q, &t) {
+        return Some(score);
     }
 
     // 4. Choseong match (when query consists of Hangul choseong consonants)
@@ -145,11 +135,8 @@ pub fn fuzzy_score(query: &str, target: &str) -> Option<f64> {
     if !q_chars.is_empty() && q_chars.iter().all(|c| is_choseong_char(*c)) {
         let t_cho = extract_choseong(&t);
         let q_cho: String = q_chars.iter().collect();
-        if t_cho.starts_with(&q_cho) {
-            return Some(780.0 - (t.chars().count() as f64 * 0.5));
-        }
-        if let Some(pos) = t_cho.find(&q_cho) {
-            return Some(650.0 - (pos as f64 * 2.0));
+        if let Some(score) = initials(&q_cho, &t_cho, &t) {
+            return Some(score);
         }
     }
 
@@ -160,6 +147,44 @@ pub fn fuzzy_score(query: &str, target: &str) -> Option<f64> {
         .collect();
     let t_jamo: Vec<char> = decompose_jamo(&t).chars().collect();
     subsequence_score(&q_jamo, &t_jamo)
+}
+
+fn literal(q: &str, t: &str) -> Option<f64> {
+    if t == q {
+        return Some(1000.0);
+    }
+    if t.starts_with(q) {
+        return Some(850.0 - t.chars().count() as f64 * 0.5);
+    }
+    t.find(q).map(|p| 700.0 - p as f64 * 2.0)
+}
+
+fn initials(q: &str, cho: &str, t: &str) -> Option<f64> {
+    if cho.starts_with(q) {
+        return Some(780.0 - t.chars().count() as f64 * 0.5);
+    }
+    cho.find(q).map(|p| 650.0 - p as f64 * 2.0)
+}
+
+pub(super) struct CachedName {
+    lower: Box<str>,
+    cho: Box<str>,
+    jamo: Box<[char]>,
+}
+
+impl CachedName {
+    pub(super) fn new(s: &str) -> Self {
+        let lower = s.to_lowercase().into_boxed_str();
+        let cho = extract_choseong(&lower).into_boxed_str();
+        let jamo = decompose_jamo(&lower).chars().collect();
+        Self { lower, cho, jamo }
+    }
+
+    pub(super) fn choseong_score(&self, query: &str, compact: &str, chars: &[char]) -> Option<f64> {
+        literal(query, &self.lower)
+            .or_else(|| initials(compact, &self.cho, &self.lower))
+            .or_else(|| subsequence_score(chars, &self.jamo))
+    }
 }
 
 fn subsequence_score(q: &[char], t: &[char]) -> Option<f64> {

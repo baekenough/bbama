@@ -1,7 +1,7 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::path::Path;
 
-use crate::db::{Database, DbResult, format_unix_date, graph, now_unix};
+use crate::db::{Database, DbResult, format_unix_date, graph, now_unix, storage};
 use crate::models::{
     DocumentSummaryDto, DocumentTextDto, DocumentTextSection, EntityInput, ParseFailureInput, ParsedDocInput, PendingCardDoc,
     SaveMemoryCardsRequest, UpsertResult,
@@ -87,20 +87,20 @@ impl Database {
             |row| row.get(0),
         )?;
 
-        tx.execute("DELETE FROM sections WHERE doc_id = ?1", params![doc_id])?;
-        for (idx, sec) in input.sections.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO sections (doc_id, seq, heading_path, content, has_table)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    doc_id,
+        let sections: Vec<_> = input
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(idx, sec)| {
+                (
                     idx as i64,
                     normalize_hangul_nfc(&sec.heading_path),
                     normalize_hangul_nfc(&sec.content),
-                    if sec.has_table { 1 } else { 0 },
-                ],
-            )?;
-        }
+                    sec.has_table,
+                )
+            })
+            .collect();
+        storage::store(&tx, doc_id, &sections)?;
 
         graph::link_folder_nodes(&tx, doc_id, &folder_path)?;
 
@@ -119,10 +119,9 @@ impl Database {
         }
         let card_reused = eligible && try_restore_card_from_hash_cache(&tx, doc_id, &content_hash, now)?;
 
-        rebuild_fts_for_doc(&tx, doc_id)?;
+        index_sections(&tx, doc_id, sections)?;
+        storage::changed(&tx, 1)?;
         tx.commit()?;
-
-        self.bump_catalog_version()?;
         if card_reused {
             self.bump_meta_i64("hash_card_reuses", 1)?;
         }
@@ -186,12 +185,13 @@ impl Database {
             ],
         )?;
         let id: i64 = tx.query_row("SELECT id FROM documents WHERE path = ?1", [&input.path], |r| r.get(0))?;
-        tx.execute("DELETE FROM sections WHERE doc_id = ?1", [id])?;
+        tx.execute("DELETE FROM document_sections WHERE doc_id = ?1", [id])?;
         tx.execute("DELETE FROM memory_cards WHERE doc_id = ?1", [id])?;
         tx.execute("DELETE FROM graph_edges WHERE doc_id = ?1", [id])?;
-        rebuild_fts_for_doc(&tx, id)?;
+        tx.execute("DELETE FROM docs_fts WHERE rowid=?1", [id])?;
+        tx.execute("DELETE FROM metadata_pairs WHERE rowid=?1", [id])?;
+        storage::changed(&tx, 1)?;
         tx.commit()?;
-        self.bump_catalog_version()?;
         Ok(())
     }
 
@@ -236,16 +236,8 @@ impl Database {
             return Ok(dto);
         }
 
-        let mut stmt = self.conn.prepare(
-            "SELECT heading_path, content FROM sections WHERE doc_id = ?1 ORDER BY seq ASC",
-        )?;
-        let rows = stmt.query_map(params![doc_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
-
         let mut budget = max_chars;
-        for sec in rows {
-            let (heading, content) = sec?;
+        for (_, heading, content, _) in storage::load(&self.conn, doc_id)? {
             let heading_chars = heading.chars().count();
             let content_chars = content.chars().count();
             dto.total_chars += heading_chars + content_chars;
@@ -288,10 +280,11 @@ impl Database {
 
         if let Some(id) = doc_id {
             let tx = self.conn.transaction()?;
-            tx.execute("DELETE FROM docs_fts WHERE doc_id = ?1", params![id])?;
+            tx.execute("DELETE FROM docs_fts WHERE rowid = ?1", params![id])?;
+            tx.execute("DELETE FROM metadata_pairs WHERE rowid=?1", [id])?;
             tx.execute("DELETE FROM documents WHERE id = ?1", params![id])?;
+            storage::changed(&tx, 1)?;
             tx.commit()?;
-            self.bump_catalog_version()?;
             Ok(true)
         } else {
             Ok(false)
@@ -428,10 +421,10 @@ impl Database {
             saved += 1;
         }
 
-        tx.commit()?;
         if saved > 0 {
-            self.bump_catalog_version()?;
+            storage::changed(&tx, saved)?;
         }
+        tx.commit()?;
         Ok(saved)
     }
 
@@ -550,8 +543,40 @@ fn try_restore_card_from_hash_cache(
 }
 
 pub fn rebuild_fts_for_doc(tx: &Transaction<'_>, doc_id: i64) -> DbResult<()> {
-    tx.execute("DELETE FROM docs_fts WHERE doc_id = ?1", params![doc_id])?;
+    index_sections(tx, doc_id, storage::load(tx, doc_id)?)
+}
 
+// Keep the exact heading/content order and 30k character budget of the legacy
+// index. Embedded NULs terminate older trigram tokenizers; preserve them only
+// in the source sections used by text preview.
+pub(super) fn body_text(sections: &[storage::Section]) -> String {
+    let mut out = String::new();
+    let mut remaining = 30_000;
+    for s in sections
+        .iter()
+        .flat_map(|(_, h, c, _)| [h, c])
+        .filter(|s| !s.is_empty())
+    {
+        if remaining == 0 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+            remaining -= 1;
+        }
+        for ch in s.chars().take(remaining) {
+            out.push(if ch == '\0' { ' ' } else { ch });
+            remaining -= 1;
+        }
+    }
+    out
+}
+
+pub(super) fn index_sections(
+    tx: &Transaction<'_>,
+    doc_id: i64,
+    sections: Vec<storage::Section>,
+) -> DbResult<()> {
     let row: Option<(String, String, String, String, String)> = tx
         .query_row(
             "SELECT d.filename, d.folder_path, COALESCE(d.toc_text, ''),
@@ -570,40 +595,28 @@ pub fn rebuild_fts_for_doc(tx: &Transaction<'_>, doc_id: i64) -> DbResult<()> {
 
     let entities_text = graph::entities_text_for_doc(tx, doc_id)?;
 
-    let mut sec_stmt = tx.prepare(
-        "SELECT heading_path, content FROM sections WHERE doc_id = ?1 ORDER BY seq ASC",
+    super::pairs::metadata(
+        tx,
+        doc_id,
+        &[&filename, &folder_path, &toc_text, &summary, &tags],
     )?;
-    let mut body_parts = Vec::new();
-    let sec_rows = sec_stmt.query_map(params![doc_id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })?;
-    for sec in sec_rows {
-        let (heading, content) = sec?;
-        if !heading.is_empty() {
-            body_parts.push(heading);
-        }
-        if !content.is_empty() {
-            body_parts.push(content);
-        }
-    }
-    let body_text = truncate_chars(&body_parts.join("\n"), 30_000);
-
-    tx.execute(
-        "INSERT INTO docs_fts (
-            doc_id, filename, folder_path, toc_text,
+    let body = body_text(&sections);
+    tx.prepare_cached(
+        "INSERT OR REPLACE INTO docs_fts (
+            rowid, filename, folder_path, toc_text,
             one_line_summary, colloquial_tags, entities_text, body_text
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            doc_id,
-            filename,
-            folder_path,
-            toc_text,
-            summary,
-            tags,
-            entities_text,
-            body_text,
-        ],
-    )?;
+    )?
+    .execute(params![
+        doc_id,
+        filename.replace('\0', " "),
+        folder_path.replace('\0', " "),
+        toc_text.replace('\0', " "),
+        summary.replace('\0', " "),
+        tags.replace('\0', " "),
+        entities_text.replace('\0', " "),
+        body
+    ])?;
     Ok(())
 }
 

@@ -88,10 +88,10 @@ final class AppState: ObservableObject {
     let settingsStore: SettingsStore
     let appScanner: AppBundleScanner
     let clipboardHistory: ClipboardMonitor
-    let core: CoreBridge?
-    let indexer: IndexingCoordinator?
-    let cardBuilder: MemoryCardBuilder?
-    let searchOrchestrator: SearchOrchestrator?
+    private(set) var core: CoreBridge?
+    private(set) var indexer: IndexingCoordinator?
+    private(set) var cardBuilder: MemoryCardBuilder?
+    private(set) var searchOrchestrator: SearchOrchestrator?
 
     // Launcher UI State
     @Published var query: String = "" {
@@ -144,6 +144,9 @@ final class AppState: ObservableObject {
     private static let log = Logger(subsystem: "com.sangyi.bbama", category: "indexing")
 
     private var periodicRescanTask: Task<Void, Never>?
+    @Published private(set) var isMaintaining = false
+    @Published private(set) var isOpeningIndex = true
+    private var maintenanceTask: Task<Void, Never>?
     private var instantTask: Task<Void, Never>?
     private var aiSearchTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
@@ -158,8 +161,28 @@ final class AppState: ObservableObject {
         self.appScanner = AppBundleScanner()
         self.clipboardHistory = ClipboardMonitor()
 
+        clipboardHistory.bind(to: store)
+        SnippetCenter.shared.bind(to: store)
+
+        store.$settings
+            .map(\.activeHotkey)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] shortcut in
+                self?.onHotkeyChanged?(shortcut)
+            }
+            .store(in: &cancellables)
+    }
+
+    func initializeCore() async {
+        guard core == nil else { return }
+        let path = SettingsStore.dbPath
+        indexerStatus = "검색 색인 준비 중…"
+        defer { isOpeningIndex = false }
         do {
-            let bridge = try CoreBridge(dbPath: SettingsStore.dbPath)
+            let bridge = try await Task.detached(priority: .userInitiated) {
+                try CoreBridge(dbPath: path)
+            }.value
             self.core = bridge
             self.indexer = IndexingCoordinator(core: bridge)
             self.cardBuilder = MemoryCardBuilder(core: bridge)
@@ -174,17 +197,6 @@ final class AppState: ObservableObject {
             self.indexerStatus = "DB 오류"
             addLog("코어 초기화 실패: \(error.localizedDescription)", isError: true)
         }
-        clipboardHistory.bind(to: store)
-        SnippetCenter.shared.bind(to: store)
-
-        store.$settings
-            .map(\.activeHotkey)
-            .removeDuplicates()
-            .dropFirst()
-            .sink { [weak self] shortcut in
-                self?.onHotkeyChanged?(shortcut)
-            }
-            .store(in: &cancellables)
     }
 
     func bootstrap() {
@@ -199,15 +211,29 @@ final class AppState: ObservableObject {
 
         Task { [weak self] in
             guard let self else { return }
+            async let apps: Void = self.appScanner.refreshIfNeeded()
+            await self.initializeCore()
+            await apps
+            guard self.core != nil else { return }
             await self.refreshStats()
-            await self.performInstantSearch(for: "")
+            if !self.isUtilityQuery {
+                self.instantTask?.cancel()
+                self.instantTask = Task { [weak self] in
+                    guard let self else { return }
+                    await self.performInstantSearch(for: self.query)
+                }
+            }
+            self.scheduleMaintenance()
             if let indexer = self.indexer {
                 await indexer.setCallbacks(
                     onStatusChange: { [weak self] status in
                         Task { @MainActor in self?.indexerStatus = status }
                     },
                     onStatsChanged: { [weak self] in
-                        Task { @MainActor in await self?.refreshStats() }
+                        Task { @MainActor in
+                            await self?.refreshStats()
+                            self?.scheduleMaintenance()
+                        }
                     }
                 )
                 await indexer.startWatching { [weak self] in
@@ -312,7 +338,7 @@ final class AppState: ObservableObject {
 
     func onLauncherOpened() {
         onLauncherClosed()
-        appScanner.refresh()
+        Task { await appScanner.refreshIfNeeded() }
         focusNonce += 1
         aiErrorText = nil
         aiStatusText = nil
@@ -740,10 +766,40 @@ final class AppState: ObservableObject {
 
     // MARK: - Indexing & Maintenance
 
+    private func scheduleMaintenance() {
+        maintenanceTask?.cancel()
+        maintenanceTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled, let self else { return }
+            if self.isScanning || self.isBuildingCards || self.isMaintaining {
+                self.scheduleMaintenance()
+                return
+            }
+            await self.maintainIndex(force: false)
+        }
+    }
+
+    func maintainIndex(force: Bool) async {
+        guard let core, !isMaintaining, !isScanning, !isBuildingCards else { return }
+        isMaintaining = true
+        defer { isMaintaining = false }
+        do {
+            if try await core.maintainIndex(force: force) {
+                await refreshStats()
+                addLog("검색 인덱스 및 DB 공간 정리 완료")
+            }
+        } catch {
+            addLog("DB 최적화 실패: \(error.localizedDescription)", isError: true)
+        }
+    }
+
     func triggerFullScan() async {
         guard let indexer, !isScanning else { return }
         isScanning = true
-        defer { isScanning = false }
+        defer {
+            isScanning = false
+            scheduleMaintenance()
+        }
         let msg = await indexer.runFullScan(settings: settingsStore.settings)
         addLog(msg)
         await refreshStats()
@@ -755,7 +811,10 @@ final class AppState: ObservableObject {
     func triggerBuildMemoryCards() async {
         guard let cardBuilder, !isBuildingCards else { return }
         isBuildingCards = true
-        defer { isBuildingCards = false }
+        defer {
+            isBuildingCards = false
+            scheduleMaintenance()
+        }
         let msg = await cardBuilder.buildAllPending(
             settings: settingsStore.settings,
             currentSettings: { [settingsStore] in settingsStore.settings },
@@ -783,7 +842,13 @@ final class AppState: ObservableObject {
 
     func resetIndex() async {
         guard let core else { return }
-        try? await core.resetIndex()
+        do {
+            try await core.resetIndex()
+        } catch {
+            addLog("인덱스 초기화 실패: \(error.localizedDescription)", isError: true)
+            return
+        }
+        scheduleMaintenance()
         addLog("인덱스를 초기화했습니다.")
         await refreshStats()
     }

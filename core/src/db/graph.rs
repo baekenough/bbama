@@ -140,7 +140,7 @@ pub fn find_graph_candidate_docs(db: &Database, tokens: &[String], limit: usize)
     }
 
     let mut ranked: Vec<(i64, f64)> = scores.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
     ranked.truncate(limit);
     Ok(ranked)
 }

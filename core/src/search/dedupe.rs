@@ -72,6 +72,7 @@ pub fn instant_search_collapsed(
     req: &InstantSearchRequest,
     collapse: bool,
 ) -> DbResult<CollapsedInstantResponse> {
+    let started = std::time::Instant::now();
     let mut first = instant::instant_search(db, req)?;
     if !collapse {
         return Ok(CollapsedInstantResponse { inner: first, duplicates: BTreeMap::new(), duplicate_counts: BTreeMap::new() });
@@ -133,7 +134,8 @@ pub fn instant_search_collapsed(
     let mut duplicate_counts = BTreeMap::new();
     let duplicates = other_copies(db, &shown_hashes, &mut duplicate_counts)?;
 
-    // Keep every other response field (suggest_ai, elapsed_ms, …) from the upstream call.
+    // Include duplicate lookup and any refill pass in the latency reported to the UI.
+    first.elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     first.items = items;
     Ok(CollapsedInstantResponse { inner: first, duplicates, duplicate_counts })
 }
@@ -224,7 +226,7 @@ fn other_copies(
     let placeholders = vec!["?"; unique.len()].join(",");
     let sql = format!(
         "SELECT id, path, filename, folder_path, mtime, content_hash
-         FROM documents
+         FROM documents INDEXED BY idx_documents_copies
          WHERE parse_status = 'ok' AND file_size > 0 AND content_hash IN ({placeholders})
          ORDER BY mtime DESC, id DESC"
     );

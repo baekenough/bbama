@@ -180,6 +180,10 @@ Paste automation and the screen-lock shortcut require Accessibility permission. 
 
 Settings (`settings.json`), snippets (`snippets.json`) and the index database (`index.db`) are stored under `~/Library/Application Support/bbama/`.
 
+The first launch with index schema v2 converts the existing SQLite index in place. Quit the previous app and back up the data directory before upgrading. The conversion verifies each document's sections before committing. To downgrade, quit bbama and restore the pre-upgrade backup before opening an older build.
+
+bbama automatically reclaims unused space after indexing when enough pages are free. To compact the database immediately, use **설정 → 상태 · 캐시 → DB 최적화**.
+
 ## Project layout
 
 ```

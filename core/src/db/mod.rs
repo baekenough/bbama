@@ -1,5 +1,9 @@
 pub mod documents;
 pub mod graph;
+pub(crate) mod pairs;
+mod storage;
+#[cfg(test)]
+mod storage_tests;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
@@ -83,6 +87,8 @@ mod retry_legacy_doc_tests {
 pub struct Database {
     pub conn: Connection,
     pub path: PathBuf,
+    pub(crate) folders: std::cell::RefCell<crate::search::instant::folders::FolderCache>,
+    pub(crate) filenames: std::cell::RefCell<crate::search::instant::FilenameCache>,
 }
 
 #[cfg(test)]
@@ -153,7 +159,12 @@ impl Database {
             }
         }
         let conn = Connection::open(&path)?;
-        let db = Self { conn, path };
+        let db = Self {
+            conn,
+            path,
+            folders: Default::default(),
+            filenames: Default::default(),
+        };
         db.configure_and_migrate()?;
         Ok(db)
     }
@@ -164,20 +175,32 @@ impl Database {
         let db = Self {
             conn,
             path: PathBuf::from(":memory:"),
+            folders: Default::default(),
+            filenames: Default::default(),
         };
         db.configure_and_migrate()?;
         Ok(db)
     }
 
     fn configure_and_migrate(&self) -> DbResult<()> {
+        storage::needs_migration(&self.conn)?;
         self.conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
             PRAGMA temp_store = MEMORY;
-            PRAGMA busy_timeout = 5000;
-
+            PRAGMA busy_timeout = 5000;",
+        )?;
+        // Recheck under the writer lock. All schema changes, including new
+        // indexes on legacy tables and the NFC repair, must roll back together.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let migrate = storage::needs_migration(&tx)?;
+        tx.execute_batch(
+            "
             CREATE TABLE IF NOT EXISTS documents (
                 id              INTEGER PRIMARY KEY AUTOINCREMENT,
                 path            TEXT NOT NULL UNIQUE,
@@ -203,32 +226,10 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_documents_mtime ON documents(mtime DESC);
             CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(parse_status);
 
-            CREATE TABLE IF NOT EXISTS sections (
-                id              INTEGER PRIMARY KEY AUTOINCREMENT,
-                doc_id          INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-                seq             INTEGER NOT NULL,
-                heading_path    TEXT NOT NULL DEFAULT '',
-                content         TEXT NOT NULL,
-                has_table       INTEGER NOT NULL DEFAULT 0
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_sections_doc ON sections(doc_id, seq);
-
-            -- ImageOCR.pdfResult marks every recognized page with this heading.
-            CREATE INDEX IF NOT EXISTS idx_ocr_sections ON sections(doc_id)
-                WHERE heading_path GLOB '이미지 속 글자 · *쪽';
-
-            -- Shared by AI search, card generation and late card writes. Keep in sync
-            -- with LockedFileDetector.previewMarker. Local search still uses documents.
-            CREATE TEMP VIEW IF NOT EXISTS ai_documents AS
-                SELECT * FROM documents
-                WHERE parse_status = 'ok'
-                  AND COALESCE(preview_text, '') != '🔒 암호 걸린 파일 · 파일명으로만 검색'
-                  AND ext NOT IN ('jpg', 'jpeg', 'png', 'heic', 'heif', 'tif', 'tiff', 'webp')
-                  AND NOT EXISTS (
-                      SELECT 1 FROM sections s WHERE s.doc_id = documents.id
-                      AND s.heading_path GLOB '이미지 속 글자 · *쪽'
-                  );
+            CREATE INDEX IF NOT EXISTS idx_documents_copies ON documents(content_hash)
+                WHERE parse_status='ok' AND file_size > 0;
+            CREATE INDEX IF NOT EXISTS idx_documents_recent
+                ON documents(COALESCE(last_opened_at, 0) DESC, mtime DESC) WHERE parse_status='ok';
 
             CREATE TABLE IF NOT EXISTS memory_cards (
                 doc_id            INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
@@ -259,18 +260,6 @@ impl Database {
             );
 
             CREATE INDEX IF NOT EXISTS idx_graph_edges_node ON graph_edges(node_id);
-
-            CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
-                doc_id UNINDEXED,
-                filename,
-                folder_path,
-                toc_text,
-                one_line_summary,
-                colloquial_tags,
-                entities_text,
-                body_text,
-                tokenize = 'trigram'
-            );
 
             CREATE TABLE IF NOT EXISTS app_meta (
                 key             TEXT PRIMARY KEY,
@@ -312,6 +301,22 @@ impl Database {
             "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('hash_card_reuses', '0')",
             [],
         )?;
+        if migrate {
+            storage::migrate(&tx)?;
+        }
+        self.conn.execute_batch(
+            "
+            -- Shared by AI search, card generation and late card writes. Keep in sync
+            -- with LockedFileDetector.previewMarker. Local search still uses documents.
+            CREATE TEMP VIEW IF NOT EXISTS ai_documents AS
+                SELECT * FROM documents
+                WHERE parse_status = 'ok'
+                  AND COALESCE(preview_text, '') != '🔒 암호 걸린 파일 · 파일명으로만 검색'
+                  AND ext NOT IN ('jpg', 'jpeg', 'png', 'heic', 'heif', 'tif', 'tiff', 'webp')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM document_sections s WHERE s.doc_id = documents.id AND s.is_ocr
+                  );",
+        )?;
         // One-time: password-protected files used to stay failed (encrypted Office files even
         // with a misleading "FileHeader 스트림 없음"). They are now indexed by name with a lock
         // note, so give those failures one more try (mtime 0 never matches the real file).
@@ -341,7 +346,7 @@ impl Database {
             )?;
             self.bump_meta_i64("retry_legacy_doc_v1", 1)?;
         }
-        self.migrate_nfd_to_nfc_if_needed()?;
+        self.migrate_nfd_to_nfc_if_needed(&tx)?;
         // One-time: image-heavy .xlsx files used to fail kordoc's ZIP entry/size guards. The
         // worker now drops images before parsing, so give those failures one more try (the
         // scanner skips unchanged failed files, and mtime 0 never matches the real file).
@@ -354,10 +359,11 @@ impl Database {
             )?;
             self.bump_meta_i64("retry_large_xlsx_v1", 1)?;
         }
+        tx.commit()?;
         Ok(())
     }
 
-    fn migrate_nfd_to_nfc_if_needed(&self) -> DbResult<()> {
+    fn migrate_nfd_to_nfc_if_needed(&self, tx: &rusqlite::Transaction<'_>) -> DbResult<()> {
         if self.get_meta_i64("nfc_migrated_v1", 0)? >= 1 {
             return Ok(());
         }
@@ -389,12 +395,10 @@ impl Database {
         }
 
         if !changed_ids.is_empty() {
-            let tx = self.conn.unchecked_transaction()?;
             for (id, folder_path) in &changed_ids {
-                graph::link_folder_nodes(&tx, *id, folder_path)?;
-                documents::rebuild_fts_for_doc(&tx, *id)?;
+                graph::link_folder_nodes(tx, *id, folder_path)?;
+                documents::rebuild_fts_for_doc(tx, *id)?;
             }
-            tx.commit()?;
             self.bump_catalog_version()?;
         }
 
@@ -442,17 +446,20 @@ impl Database {
         let tx = self.conn.transaction()?;
         tx.execute_batch(
             "
-            DELETE FROM docs_fts;
+            INSERT INTO docs_fts(docs_fts) VALUES('delete-all');
+            INSERT INTO metadata_pairs(metadata_pairs) VALUES('delete-all');
             DELETE FROM graph_edges;
             DELETE FROM graph_nodes;
             DELETE FROM memory_cards;
-            DELETE FROM sections;
+            DELETE FROM document_sections;
+            DELETE FROM section_sets;
+            INSERT INTO body_pairs(body_pairs) VALUES('delete-all');
             DELETE FROM documents;
             DELETE FROM ai_search_cache;
             ",
         )?;
+        storage::changed(&tx, 0)?;
         tx.commit()?;
-        self.bump_catalog_version()?;
         Ok(())
     }
 

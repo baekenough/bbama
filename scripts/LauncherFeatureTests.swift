@@ -16,10 +16,34 @@ func runLauncherFeatureTests() async throws {
     else { preconditionFailure("Run via scripts/test-launcher.sh in an isolated home") }
 
     let root = URL(fileURLWithPath: home, isDirectory: true)
+    try testPhysicalWatchRoots(in: root)
     try testBookmarkSources(in: root)
     testLauncherCommands()
     try testLocalTools()
     try await testQueryRouting(in: root)
+}
+
+private func testPhysicalWatchRoots(in root: URL) throws {
+    let fm = FileManager.default
+    let real = root.appendingPathComponent("watch-source")
+    let link = root.appendingPathComponent("linked-home")
+    try fm.createDirectory(at: real, withIntermediateDirectories: true)
+    try fm.createSymbolicLink(at: link, withDestinationURL: real)
+    let physical = IndexingCoordinator.physicalRoot(real.path)
+    var settings = BbamaSettings()
+    func mapped(_ path: String) -> String? {
+        IndexingCoordinator.indexPath(forEvent: path, homePath: link.path,
+                                      settings: settings, allowedExts: ["txt"])
+    }
+    // Only the root exists. Deletions must use the very same key as a full scan.
+    let relative = "/reports/removed.txt"
+    precondition(mapped(physical + relative) == link.path + relative)
+    precondition(mapped(link.path + relative) == link.path + relative)
+    precondition(mapped(physical + "/Library/private.txt") == nil)
+    precondition(mapped(physical + "-other" + relative) == nil)
+    precondition(mapped(physical + "/reports/removed.jpg") == nil)
+    settings.extraExcludedDirs = [link.path + "/reports"]
+    precondition(mapped(physical + relative) == nil)
 }
 
 private func testBookmarkSources(in root: URL) throws {
@@ -150,8 +174,16 @@ private func testLocalTools() throws {
 
 @MainActor
 private func testQueryRouting(in root: URL) async throws {
+    for extra in ["", #",{"kind":"unknown"}"#] {
+        let payload = #"{"items":[{"kind":"calculator","expression":"1+2","result":"3","score":2000}\#(extra)],"suggest_ai":false,"elapsed_ms":1}"#
+        let decoded = try JSONDecoder().decode(TolerantInstantSearchResponse.self, from: Data(payload.utf8))
+        precondition(decoded.response.items.count == 1)
+    }
     let state = AppState()
+    await state.initializeCore()
     precondition(state.core != nil)
+    await state.maintainIndex(force: true)
+    precondition(!state.isMaintaining && !state.isOpeningIndex && state.logs.first?.isError == false)
     state.settingsStore.settings.launcherCommands = ["shortcuts": false, "quitApps": false]
     defer { state.onLauncherClosed() }
     func waitFor(_ label: String, _ predicate: () -> Bool) async throws {
@@ -202,6 +234,42 @@ private func testQueryRouting(in root: URL) async throws {
     state.onQueryChanged(".pdf")
     try await waitFor("extension filter") { !state.rows.isEmpty }
     precondition(!state.rows.contains { $0.id.hasPrefix("web-search-") })
+
+    // Warm the reader's caches before committing a document on the writer.
+    guard let core = state.core else { preconditionFailure("missing test index") }
+    func search(_ query: String) async throws -> InstantSearchResponseDTO {
+        try await core.instantSearch(InstantSearchRequestDTO(
+            query: query, apps: [], collapse_duplicates: true, limit: 12, include_folders: true
+        ))
+    }
+    let absent = try await search("ㅈㄱㅁㅅㅅ")
+    precondition(absent.items.isEmpty)
+    let file = folder.appendingPathComponent("준공명세서.md")
+    try "# 검수\n영구고정항목 자금 잔액".write(to: file, atomically: true, encoding: .utf8)
+    let doc = try await core.indexNativeFile(filePath: file.path, homePath: root.path)
+    for query in ["ㅈㄱㅁㅅㅅ", "잔액", "영구고정항목", "자금 .md"] {
+        let response = try await search(query)
+        guard case let .document(id, _, _, _, _, _, _, _, _) = response.items.first else {
+            preconditionFailure("expected document for \(query)")
+        }
+        precondition(id == doc.doc_id)
+    }
+    let folderHit = try await search("folder")
+    precondition(folderHit.items.contains { $0.id.hasPrefix("folder:") })
+    for _ in 0..<20 {
+        state.onQueryChanged("잔액")
+        state.onQueryChanged("다른단어")
+        await Task.yield()
+    }
+    state.onQueryChanged("영구고정항목")
+    try await waitFor("latest document despite cancellations") { state.rows.first?.documentId == doc.doc_id }
     state.onLauncherClosed()
+    await Task.yield()
     precondition(state.rows.isEmpty && state.query.isEmpty)
+    let removed = try await core.deleteDocument(path: file.path)
+    precondition(removed)
+    for query in ["ㅈㄱㅁㅅㅅ", "잔액", "영구고정항목", "folder"] {
+        let response = try await search(query)
+        precondition(response.items.isEmpty)
+    }
 }

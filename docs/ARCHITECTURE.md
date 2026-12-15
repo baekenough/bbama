@@ -82,7 +82,9 @@ bbama/
 │       ├── lib.rs                # C-FFI 엔트리포인트 (~10개) + 메모리 해제 함수
 │       ├── db/
 │       │   ├── mod.rs            # SQLite 초기화 (WAL, FTS5, 마이그레이션)
-│       │   ├── documents.rs      # documents, sections, memory_cards CRUD
+│       │   ├── documents.rs      # 문서와 기억 카드 관리, 검색 색인 갱신
+│       │   ├── storage.rs        # 섹션 압축, 스키마 이전, 공간 회수
+│       │   ├── pairs.rs          # 두 글자 검색용 색인
 │       │   └── graph.rs          # graph_nodes, graph_edges, 이웃 탐색
 │       ├── scanner/
 │       │   ├── filter.rs         # 시스템/클라우드/개발 폴더 제외 + 확장자 필터
@@ -162,6 +164,7 @@ char* bbama_store_ai_cache(BbamaCore* core, const char* cache_entry_json);
 char* bbama_collect_ai_candidates(BbamaCore* core, const char* query, int32_t max_candidates);
 char* bbama_record_open(BbamaCore* core, int64_t doc_id);
 char* bbama_get_stats(BbamaCore* core);
+char* bbama_maintain_index(BbamaCore* core, int32_t force);
 ```
 
 - 모든 반환 문자열은 `{ "ok": true, "data": ... }` 또는 `{ "ok": false, "error": "..." }` 형식의 UTF-8 JSON이며, Swift `CoreBridge`가 `defer { bbama_free_string(ptr) }`로 안전하게 해제한다.
@@ -200,17 +203,18 @@ CREATE INDEX idx_documents_folder ON documents(folder_path);
 CREATE INDEX idx_documents_ext ON documents(ext);
 CREATE INDEX idx_documents_mtime ON documents(mtime DESC);
 
--- 2. 문서 섹션 테이블 (kordoc 및 네이티브 파서 구조화 결과)
-CREATE TABLE sections (
+-- 2. 문서별 섹션 목록이 같으면 압축본 하나를 공유
+CREATE TABLE section_sets (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    doc_id          INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    seq             INTEGER NOT NULL,             -- 문서 내 순서
-    heading_path    TEXT NOT NULL DEFAULT '',     -- 예: "2. 소요예산 > 가. 서버구축"
-    content         TEXT NOT NULL,                -- 해당 섹션 마크다운 본문
-    has_table       INTEGER NOT NULL DEFAULT 0
+    digest          BLOB NOT NULL UNIQUE,         -- 압축 전 JSON의 BLAKE3
+    payload         BLOB NOT NULL                 -- [순서, 제목 경로, 본문, 표 여부] 목록을 zlib 압축
 );
-
-CREATE INDEX idx_sections_doc ON sections(doc_id, seq);
+CREATE TABLE document_sections (
+    doc_id          INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+    is_ocr          INTEGER NOT NULL,             -- OCR 문서는 로컬 검색만 허용
+    set_id          INTEGER NOT NULL REFERENCES section_sets(id)
+);
+CREATE INDEX idx_section_references ON document_sections(set_id);
 
 -- 3. AI 기억 카드 테이블 (2단계 배치 생성)
 CREATE TABLE memory_cards (
@@ -243,18 +247,20 @@ CREATE TABLE graph_edges (
 CREATE INDEX idx_graph_edges_node ON graph_edges(node_id);
 
 -- 5. FTS5 전문 검색 인덱스 (문서 단위 통합 + 가중치 검색)
--- trigram 토크나이저: 한국어 조사("예산서를", "예산안의")와 부분 문자열 매칭에 강함
+-- rowid = documents.id. 원문은 section_sets에서 복원
 CREATE VIRTUAL TABLE docs_fts USING fts5(
-    doc_id UNINDEXED,
-    filename,           -- 가중치 최고 (bm25 weight: 10.0)
-    folder_path,        -- 가중치 높음 (6.0)
-    toc_text,           -- 목차 헤딩 (5.0)
-    one_line_summary,   -- AI 1줄 요약 (8.0)
-    colloquial_tags,    -- AI 일상어 별칭 (8.0)
-    entities_text,      -- 연결된 그래프 엔티티명 모음 (6.0)
-    body_text,          -- 전체 본문 텍스트 (1.5)
-    tokenize = 'trigram'
+    filename, folder_path, toc_text, one_line_summary,
+    colloquial_tags, entities_text, body_text,
+    tokenize='trigram', content='', contentless_delete=1
 );
+-- metadata_pairs의 rowid는 documents.id, body_pairs의 rowid는 section_sets.id
+CREATE VIRTUAL TABLE metadata_pairs USING fts5(
+    terms, tokenize='ascii', detail=none, content='', contentless_delete=1
+);
+CREATE VIRTUAL TABLE body_pairs USING fts5(
+    terms, tokenize='ascii', detail=none, content='', contentless_delete=1
+);
+CREATE VIRTUAL TABLE pair_vocab USING fts5vocab(body_pairs, 'instance');
 
 -- 6. 앱 메타 & 카탈로그 버전 (캐시 자동 무효화용)
 CREATE TABLE app_meta (
@@ -293,8 +299,14 @@ CREATE TABLE card_hash_cache (
 
 ### 4.1 한국어 검색 최적화 (Rust `search/instant.rs` & `hangul.rs`)
 - **3글자 이상 토큰**: SQLite `docs_fts` (`trigram`)로 BM25 가중치 검색 (`"견적서"` → `"견적서를"`, `"2025_서버견적서"` 즉시 히트)
-- **1~2글자 짧은 토큰**: `trigram`의 한계를 보완하기 위해 Rust가 자동으로 `filename`, `folder_path`, `toc_text`, `one_line_summary`, `colloquial_tags`에 대한 경량 부분 일치(`LIKE` / 인메모리 자모 매칭)를 병합
-- **한글 초성/자모 매칭**: 앱 실행과 파일명 검색 모두에서 `hangul.rs`가 완성형 음절을 초성(`ㄱ~ㅎ`)과 자모로 분해해 `"ㅋㅋㅇ"` → `"카카오톡"`, `"ㄱㅈㅅ"` → `"견적서"`를 1ms 이내로 매칭
+- **두 글자 검색**은 `metadata_pairs`로 후보를 좁히고 `LIKE`로 확인한다. 독립된 두 글자 단어는 `pair_vocab`에서 본문 일치 여부와 빈도를 읽어 같은 섹션 목록을 공유하는 모든 문서를 찾는다.
+- **한글 초성·자모 검색**은 파일명과 폴더명을 분해한 결과를 메모리에 보관한다. 카탈로그 버전이 바뀌면 다음 검색에서 갱신한다.
+
+### 4.2 스키마 이전과 용량 관리
+
+이전 앱을 종료하고 데이터 디렉터리를 백업한 뒤 업그레이드한다. 최초 실행 시 `storage.rs`가 기존 `sections`를 문서별로 압축하고 복원한 값을 대조한다. 섹션 수와 FTS 무결성 검사를 통과하면 기존 테이블 삭제와 `user_version=2` 변경을 한 트랜잭션으로 확정한다. 실패하면 이전 작업을 롤백한다. 구버전으로 돌아갈 때는 앱을 종료하고 업그레이드 전 백업을 복원한다.
+
+마지막 참조를 삭제하면 트리거가 해당 압축본과 두 글자 본문 색인을 삭제한다. 앱은 초기화와 색인 갱신 후 30초 뒤에 정리를 시도하며 스캔이나 카드 생성 중이면 연기한다. 색인 변경이 256건 이상이면 FTS를 병합하고, 빈 페이지가 16 MiB 이상이면서 전체의 20% 이상이면 `VACUUM`을 실행한다. **설정 → 상태 · 캐시 → DB 최적화**는 두 작업을 모두 실행한다.
 
 ---
 

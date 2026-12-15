@@ -7,6 +7,8 @@ final class AppBundleScanner {
     private var launchCounts: [String: Int64] = [:]
     private var iconCache: [String: NSImage] = [:]
     private let countsURL: URL
+    private var refreshedAt: ContinuousClock.Instant?
+    private var refreshing = false
 
     init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -17,10 +19,23 @@ final class AppBundleScanner {
            let decoded = try? JSONDecoder().decode([String: Int64].self, from: data) {
             self.launchCounts = decoded
         }
-        refresh()
     }
 
-    func refresh() {
+    func refreshIfNeeded() async {
+        guard !refreshing else { return }
+        if let refreshedAt, refreshedAt.duration(to: .now) < .seconds(60) { return }
+        refreshing = true
+        defer { refreshing = false }
+        let scanned = await Task.detached(priority: .utility) { Self.scan() }.value
+        apps = scanned.map { item in
+            AppEntryInputDTO(name: item.name, localized_name: item.localized_name,
+                             path: item.path, bundle_id: item.bundle_id,
+                             launch_count: launchCounts[item.path] ?? 0)
+        }
+        refreshedAt = .now
+    }
+
+    nonisolated private static func scan() -> [AppEntryInputDTO] {
         let fm = FileManager.default
         let roots = [
             "/Applications",
@@ -50,10 +65,10 @@ final class AppBundleScanner {
                 }
             }
         }
-        self.apps = collected
+        return collected
     }
 
-    private func appendApp(at path: String, seen: inout Set<String>, into list: inout [AppEntryInputDTO]) {
+    nonisolated private static func appendApp(at path: String, seen: inout Set<String>, into list: inout [AppEntryInputDTO]) {
         guard !seen.contains(path) else { return }
         seen.insert(path)
         let url = URL(fileURLWithPath: path)
@@ -61,13 +76,12 @@ final class AppBundleScanner {
         let localized = FileManager.default.displayName(atPath: path)
             .replacingOccurrences(of: ".app", with: "")
         let bundleId = Bundle(url: url)?.bundleIdentifier ?? ""
-        let count = launchCounts[path] ?? 0
         list.append(AppEntryInputDTO(
             name: rawName,
             localized_name: localized == rawName ? nil : localized,
             path: path,
             bundle_id: bundleId,
-            launch_count: count
+            launch_count: 0
         ))
     }
 

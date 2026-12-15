@@ -14,6 +14,19 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         // Menu-bar utility only: no Dock icon
         NSApp.setActivationPolicy(.accessory)
 
+        // An older instance would keep writing the retired SQLite schema.
+        if let id = Bundle.main.bundleIdentifier,
+           NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: {
+               $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated
+           }) {
+            let alert = NSAlert()
+            alert.messageText = "bbama가 이미 실행 중입니다"
+            alert.informativeText = "검색 색인을 보호하려면 실행 중인 bbama를 종료하고 새 버전을 열어 주세요."
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
+
         let panel = LauncherPanel(contentView: LauncherView(state: state))
         panel.onClose = { [weak self] in
             self?.state.onLauncherClosed()

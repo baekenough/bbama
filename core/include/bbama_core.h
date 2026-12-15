@@ -41,6 +41,7 @@ char* bbama_record_open(BbamaCore* core, int64_t doc_id);
 char* bbama_get_document_text(BbamaCore* core, int64_t doc_id, int32_t max_chars);
 char* bbama_get_stats(BbamaCore* core);
 char* bbama_get_failed_documents(BbamaCore* core, int32_t limit);
+char* bbama_maintain_index(BbamaCore* core, int32_t force);
 char* bbama_reset_index(BbamaCore* core);
 
 #ifdef __cplusplus

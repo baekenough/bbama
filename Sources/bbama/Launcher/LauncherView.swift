@@ -206,7 +206,12 @@ struct LauncherView: View {
                     FolderBrowseHeader()
                     SearchFilterChipsBar(chips: state.activeSearchFilters)
 
-                    if state.rows.isEmpty && !state.isAISearching {
+                    if state.isOpeningIndex && !state.isUtilityQuery {
+                        ProgressView("검색 색인 준비 중…")
+                            .controlSize(.small)
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                    } else if state.rows.isEmpty && !state.isAISearching {
                         emptyPlaceholder
                     } else {
                         ForEach(Array(state.rows.enumerated()), id: \.element.id) { idx, row in

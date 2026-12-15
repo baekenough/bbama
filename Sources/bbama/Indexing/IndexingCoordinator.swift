@@ -3,6 +3,7 @@ import Foundation
 actor IndexingCoordinator {
     private let core: CoreBridge
     private let homePath: String
+    private let resolvedHome: String
     private var watcher: FSEventsWatcher?
     private var watchedRoots: [String] = []
     private var watchGetSettings: (@Sendable () async -> BbamaSettings)?
@@ -35,13 +36,22 @@ actor IndexingCoordinator {
         let resolved: String
     }
 
+    // FSEvents uses the physical path. Foundation can turn /private/tmp back
+    // into /tmp, even when resolving symlinks. Resolve the root, not each file:
+    // a removed file no longer has a realpath.
+    static func physicalRoot(_ path: String) -> String {
+        guard let ptr = realpath(path, nil) else { return (path as NSString).resolvingSymlinksInPath }
+        defer { free(ptr) }
+        return String(cString: ptr)
+    }
+
     static func includedRoots(_ settings: BbamaSettings) -> [ScanRoot] {
         var seen = Set<String>()
         return settings.extraIncludedDirs.compactMap { raw in
             let expanded = (raw.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
             guard !expanded.isEmpty else { return nil }
             let path = expanded.count > 1 && expanded.hasSuffix("/") ? String(expanded.dropLast()) : expanded
-            let resolved = (path as NSString).resolvingSymlinksInPath
+            let resolved = physicalRoot(path)
             guard seen.insert(resolved).inserted else { return nil }
             return ScanRoot(path: path, resolved: resolved)
         }
@@ -62,6 +72,7 @@ actor IndexingCoordinator {
     init(core: CoreBridge, homePath: String = NSHomeDirectory()) {
         self.core = core
         self.homePath = homePath
+        self.resolvedHome = Self.physicalRoot(homePath)
     }
 
     func setCallbacks(
@@ -98,7 +109,7 @@ actor IndexingCoordinator {
 
     private func watchRoots(for settings: BbamaSettings) -> [String] {
         // FSEvents reports resolved paths, so watch the resolved roots.
-        var roots = [homePath]
+        var roots = [resolvedHome]
         for root in Self.includedRoots(settings) where !roots.contains(root.resolved) {
             roots.append(root.resolved)
         }
@@ -110,6 +121,7 @@ actor IndexingCoordinator {
     static func indexPath(
         forEvent path: String,
         homePath: String,
+        resolvedHome: String? = nil,
         settings: BbamaSettings,
         allowedExts: Set<String>
     ) -> String? {
@@ -126,9 +138,12 @@ actor IndexingCoordinator {
 
         var candidate: String?
         // 1. Under the home walk (same rule the scanner applies to the home root).
-        if path.hasPrefix(home + "/"), eligible(relative: String(path.dropFirst(home.count + 1))) {
-            candidate = path
-        } else {
+        let base = path.hasPrefix(home + "/") ? home : (resolvedHome ?? physicalRoot(home))
+        if path.hasPrefix(base + "/") {
+            let relative = String(path.dropFirst(base.count + 1))
+            if eligible(relative: relative) { candidate = home + "/" + relative }
+        }
+        if candidate == nil {
             // 2. Under a user-added root: only the part below the root is checked, so
             //    ~/Library/CloudStorage/... is accepted for an included ~/OneDrive.
             let roots = includedRoots(settings).sorted { $0.resolved.count > $1.resolved.count }
@@ -149,7 +164,7 @@ actor IndexingCoordinator {
             let names = [mapped, path, (mapped as NSString).resolvingSymlinksInPath]
             for ex in settings.extraExcludedDirs where !ex.isEmpty {
                 let expanded = (ex as NSString).expandingTildeInPath
-                for prefix in [expanded, (expanded as NSString).resolvingSymlinksInPath] {
+                for prefix in [expanded, physicalRoot(expanded)] {
                     let dir = prefix.hasSuffix("/") ? prefix : prefix + "/"
                     if names.contains(where: { $0.hasPrefix(dir) }) { return nil }
                 }
@@ -171,7 +186,7 @@ actor IndexingCoordinator {
 
         var addedEligible = false
         for p in paths {
-            guard let mapped = Self.indexPath(forEvent: p, homePath: homePath, settings: settings, allowedExts: allowedExts) else {
+            guard let mapped = Self.indexPath(forEvent: p, homePath: homePath, resolvedHome: resolvedHome, settings: settings, allowedExts: allowedExts) else {
                 continue
             }
             pendingChangedPaths.insert(mapped)
@@ -205,6 +220,7 @@ actor IndexingCoordinator {
         guard !batch.isEmpty else { return }
 
         let fm = FileManager.default
+        var deleted = false
         var nativeQueue: [String] = []
         var kordocQueue: [String] = []
         var placeholderQueue: [String] = []
@@ -214,12 +230,12 @@ actor IndexingCoordinator {
         let allowed = Set(settings.allowedExtensions.map { $0.lowercased() })
         for path in batch {
             // Scope or mount status may change during the debounce interval.
-            guard Self.indexPath(forEvent: path, homePath: homePath, settings: settings, allowedExts: allowed) == path else { continue }
+            guard Self.indexPath(forEvent: path, homePath: homePath, resolvedHome: resolvedHome, settings: settings, allowedExts: allowed) == path else { continue }
             if !fm.fileExists(atPath: path) {
                 if roots.contains(where: { path.hasPrefix($0.path + "/") && !fm.isReadableFile(atPath: $0.path) }) {
                     continue
                 }
-                _ = try? await core.deleteDocument(path: path)
+                if (try? await core.deleteDocument(path: path)) == true { deleted = true }
                 continue
             }
             if Self.isDataless(path) {
@@ -238,6 +254,8 @@ actor IndexingCoordinator {
             onStatusChange?("변경된 문서 \((nativeQueue.count + kordocQueue.count + placeholderQueue.count).groupedString)개 인덱싱 중…")
             await processQueues(nativeFiles: nativeQueue, kordocFiles: kordocQueue, placeholderFiles: placeholderQueue, settings: settings)
             onStatusChange?("유휴 상태")
+            onStatsChanged?()
+        } else if deleted {
             onStatsChanged?()
         }
     }

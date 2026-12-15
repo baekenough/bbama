@@ -12,6 +12,12 @@ const PHRASE_MATCH_BONUS: f64 = 600.0;
 /// Folder rows (`kind: "folder"`) mixed into the instant results.
 pub mod folders;
 
+#[derive(Default)]
+pub(crate) struct FilenameCache {
+    revision: Option<i64>,
+    entries: Vec<(i64, hangul::CachedName, String)>,
+}
+
 pub fn instant_search(
     db: &Database,
     req: &InstantSearchRequest,
@@ -130,7 +136,7 @@ pub fn instant_search(
         items.extend(folders::folder_rows(db, query)?);
     }
 
-    // 3. Document search: FTS5 (trigram) + short-token LIKE + Graph boost
+    // 3. Document search: FTS5 trigrams, two-character indexes and graph boost
     let doc_hits = search_documents_hybrid_filtered(db, query, limit, &exts)?;
     for (score, item) in doc_hits {
         items.push((score, item));
@@ -183,7 +189,7 @@ fn recent_documents(db: &Database, limit: usize) -> DbResult<Vec<InstantItem>> {
     let mut stmt = db.conn.prepare(
         "SELECT d.id, d.path, d.filename, d.folder_path, d.ext, d.mtime,
                 mc.one_line_summary, d.preview_text
-         FROM documents d
+         FROM documents d INDEXED BY idx_documents_recent
          LEFT JOIN memory_cards mc ON mc.doc_id = d.id
          WHERE d.parse_status = 'ok'
          ORDER BY COALESCE(d.last_opened_at, 0) DESC, d.mtime DESC
@@ -301,11 +307,21 @@ pub fn search_documents_hybrid_filtered(
     limit: usize,
     exts: &[String],
 ) -> DbResult<Vec<(f64, InstantItem)>> {
+    search_with_hints(db, query, limit, exts, &mut Vec::new())
+}
+
+pub(super) fn search_with_hints(
+    db: &Database,
+    query: &str,
+    limit: usize,
+    exts: &[String],
+    graph_hints: &mut Vec<i64>,
+) -> DbResult<Vec<(f64, InstantItem)>> {
     let ext_list = ext_in_list(exts);
     let filtered = !ext_list.is_empty();
     // Clause fragments; empty strings when no filter, so the unfiltered SQL stays byte-identical in effect.
     let fts_ext = if filtered {
-        format!("AND doc_id IN (SELECT id FROM documents WHERE ext IN ({ext_list}))")
+        format!("AND rowid IN (SELECT id FROM documents WHERE ext IN ({ext_list}))")
     } else {
         String::new()
     };
@@ -329,7 +345,8 @@ pub fn search_documents_hybrid_filtered(
 
     let mut scores: HashMap<i64, f64> = HashMap::new();
 
-    // 3a. FTS5 trigram search for tokens >= 3 chars
+    // 3a. Trigram BM25. The legacy unindexed doc_id consumed the first
+    // weight. Keep the same weights for the seven remaining text columns.
     let fts_tokens: Vec<String> = tokens
         .iter()
         .filter(|t| t.chars().count() >= 3)
@@ -340,8 +357,8 @@ pub fn search_documents_hybrid_filtered(
         let fts_query = fts_tokens.join(" OR ");
         // bm25 returns negative values (more negative = better match)
         let mut stmt = db.conn.prepare(&format!(
-            "SELECT doc_id,
-                    -bm25(docs_fts, 10.0, 6.0, 5.0, 8.0, 8.0, 6.0, 1.5) AS rank
+            "SELECT rowid,
+                    -bm25(docs_fts, 6.0, 5.0, 8.0, 8.0, 6.0, 1.5, 1.0) AS rank
              FROM docs_fts
              WHERE docs_fts MATCH ?1 {fts_ext}
              ORDER BY rank DESC
@@ -366,10 +383,10 @@ pub fn search_documents_hybrid_filtered(
     if phrase.chars().count() >= 3 && !is_single_identical_token {
         let fts_phrase = format!("\"{}\"", phrase.replace('"', ""));
         let mut stmt = db.conn.prepare(&format!(
-            "SELECT doc_id
+            "SELECT rowid
              FROM docs_fts
              WHERE docs_fts MATCH ?1 {fts_ext}
-             ORDER BY bm25(docs_fts, 10.0, 6.0, 5.0, 8.0, 8.0, 6.0, 1.5)
+             ORDER BY bm25(docs_fts, 6.0, 5.0, 8.0, 8.0, 6.0, 1.5, 1.0)
              LIMIT ?2"
         ))?;
         if let Ok(rows) = stmt.query_map(params![fts_phrase, (limit * 3).max(50) as i64], |r| {
@@ -381,12 +398,12 @@ pub fn search_documents_hybrid_filtered(
         }
     }
 
-    // 3b. Short token (1-2 chars) & filename/summary LIKE fallback (also handles 2-char Korean nouns like "예산", "계약")
-    let mut like_stmt = db.conn.prepare(&format!(
+    // 3b. Filename, folder, outline and summary boosts.
+    let metadata_sql = |narrow: &str| format!(
         "SELECT d.id, d.filename, d.folder_path, COALESCE(mc.one_line_summary, ''), COALESCE(mc.colloquial_tags, '')
          FROM documents d
          LEFT JOIN memory_cards mc ON mc.doc_id = d.id
-         WHERE d.parse_status = 'ok' {d_ext}
+         WHERE d.parse_status = 'ok' {d_ext} {narrow}
            AND (
              LOWER(d.filename) LIKE ?1
              OR LOWER(d.folder_path) LIKE ?1
@@ -395,14 +412,25 @@ pub fn search_documents_hybrid_filtered(
              OR LOWER(COALESCE(mc.colloquial_tags, '')) LIKE ?1
            )
          LIMIT 40"
-    ))?;
-
+    );
+    // Use the inverted indexes to find possible hits, then recheck LIKE
+    // for identical boost semantics. Wildcard patterns still use the scan.
     for token in &tokens {
-        if token.chars().count() < 2 {
-            continue;
-        }
-        let pat = format!("%{}%", token.to_lowercase());
-        if let Ok(rows) = like_stmt.query_map(params![pat], |r| {
+        let lower = token.to_lowercase();
+        let mut args = vec![format!("%{lower}%")];
+        let narrow = if lower.contains(['%', '_', '"', '\0']) {
+            ""
+        } else if lower.chars().count() == 2 {
+            args.push(crate::db::pairs::bounds(&lower).0);
+            "AND d.id IN (SELECT rowid FROM metadata_pairs WHERE metadata_pairs MATCH ?2)"
+        } else {
+            args.push(format!(
+                r#"{{filename folder_path toc_text one_line_summary colloquial_tags}} : "{lower}""#
+            ));
+            "AND d.id IN (SELECT rowid FROM docs_fts WHERE docs_fts MATCH ?2)"
+        };
+        let mut like_stmt = db.conn.prepare_cached(&metadata_sql(narrow))?;
+        let rows = like_stmt.query_map(rusqlite::params_from_iter(&args), |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -410,72 +438,80 @@ pub fn search_documents_hybrid_filtered(
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
             ))
-        }) {
-            let t_lower = token.to_lowercase();
-            for row in rows.flatten() {
-                let (doc_id, fname, fpath, summary, tags) = row;
-                let mut boost = 120.0;
-                if fname.to_lowercase().contains(&t_lower) {
-                    boost += 260.0;
-                }
-                if summary.to_lowercase().contains(&t_lower)
-                    || tags.to_lowercase().contains(&t_lower)
-                {
-                    boost += 180.0;
-                }
-                if fpath.to_lowercase().contains(&t_lower) {
-                    boost += 100.0;
-                }
-                *scores.entry(doc_id).or_insert(0.0) += boost;
+        })?;
+        for row in rows {
+            let (doc_id, fname, fpath, summary, tags) = row?;
+            let mut boost = 120.0;
+            if fname.to_lowercase().contains(&lower) {
+                boost += 260.0;
             }
+            if summary.to_lowercase().contains(&lower) || tags.to_lowercase().contains(&lower) {
+                boost += 180.0;
+            }
+            if fpath.to_lowercase().contains(&lower) {
+                boost += 100.0;
+            }
+            *scores.entry(doc_id).or_insert(0.0) += boost;
         }
     }
 
-    // 3b'. 2-char tokens also LIKE-scan the body: the trigram tokenizer in 3a cannot match strings < 3 chars.
-    // ORDER BY count DESC, mtime DESC: a query with no body match already full-scans (~75 ms), so sorting does not
-    // raise the worst case, while plain LIMIT 40 would return rowid order and favor the oldest-indexed docs.
-    let mut body_stmt = db.conn.prepare(&format!(
-        "SELECT d.id,
-                (length(f.body_text) - length(replace(f.body_text, ?1, ''))) / length(?1)
-         FROM docs_fts f
-         JOIN documents d ON d.id = f.doc_id
-         WHERE d.parse_status = 'ok' {d_ext} AND f.body_text LIKE ?2 ESCAPE '\\'
-         ORDER BY 2 DESC, d.mtime DESC
-         LIMIT 40"
-    ))?;
-    // Only words the user typed on their own: `io` inside `img.shields.io/badge/...` is a fragment, not a word.
+    // 3b'. Standalone two-character words, ranked by original frequency
+    // and recency, including all copies of a shared section set.
     let standalone = standalone_tokens(query);
     for token in tokens
         .iter()
         .filter(|t| t.chars().count() == 2 && standalone.contains(t))
     {
-        let escaped = token.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-        let pat = format!("%{escaped}%");
-        let rows = body_stmt.query_map(params![token, pat], |r| {
+        let (lo, hi, case) = crate::db::pairs::bounds(token);
+        // Keep hits outermost. SQLite otherwise re-evaluates the vocabulary
+        // range once per document on some builds.
+        let mut stmt = db.conn.prepare_cached(&format!(
+            "WITH hits AS (
+               SELECT doc AS set_id,
+                 MAX(CASE WHEN substr(term,12,1)=?3 THEN CAST(substr(term,13) AS INTEGER) ELSE 0 END) AS n
+               FROM pair_vocab WHERE term>=?1 AND term<?2 GROUP BY doc
+             )
+             SELECT d.id, hits.n FROM hits
+             CROSS JOIN document_sections m ON m.set_id=hits.set_id
+             CROSS JOIN documents d ON d.id=m.doc_id
+             WHERE d.parse_status='ok' {d_ext}
+             ORDER BY hits.n DESC,d.mtime DESC,d.id LIMIT 40"
+        ))?;
+        let rows = stmt.query_map(params![lo, hi, case], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-        });
-        if let Ok(rows) = rows {
-            for (doc_id, count) in rows.flatten() {
-                // Body-only hits stay below filename (+260) / summary (+180) hits: 80..=180
-                *scores.entry(doc_id).or_insert(0.0) += 80.0 + (count.max(1) as f64 * 10.0).min(100.0);
-            }
+        })?;
+        for row in rows {
+            let (id, count) = row?;
+            *scores.entry(id).or_insert(0.0) += 80.0 + (count.max(1) as f64 * 10.0).min(100.0);
         }
     }
 
-    // 3c. Choseong filename match (e.g. "ㄱㅈㅅ" -> "견적서.hwpx")
-    let trimmed_chars: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
-    if !trimmed_chars.is_empty() && trimmed_chars.iter().all(|c| hangul::is_choseong_char(*c)) {
-        let mut fname_stmt = db.conn.prepare(&format!(
-            "SELECT id, filename FROM documents WHERE parse_status = 'ok' {plain_ext}"
-        ))?;
-        if let Ok(rows) = fname_stmt.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-        }) {
-            for row in rows.flatten() {
-                let (doc_id, fname) = row;
-                if let Some(fs) = hangul::fuzzy_score(query, &fname) {
-                    *scores.entry(doc_id).or_insert(0.0) += fs * 0.8;
-                }
+    // 3c. Only materialize filename decompositions when first needed.
+    let chars: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
+    if !chars.is_empty() && chars.iter().all(|c| hangul::is_choseong_char(*c)) {
+        let mut names = db.filenames.borrow_mut();
+        let revision = db.catalog_version()?;
+        if names.revision != Some(revision) {
+            let mut stmt = db.conn.prepare(
+                "SELECT id, filename, ext FROM documents WHERE parse_status='ok'"
+            )?;
+            names.entries = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        hangul::CachedName::new(&r.get::<_, String>(1)?),
+                        r.get(2)?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?;
+            names.revision = Some(revision);
+        }
+        let compact: String = chars.iter().collect();
+        for (id, name, ext) in &names.entries {
+            if (!filtered || exts.contains(ext))
+                && let Some(score) = name.choseong_score(query.trim(), &compact, &chars)
+            {
+                *scores.entry(*id).or_insert(0.0) += score * 0.8;
             }
         }
     }
@@ -489,6 +525,7 @@ pub fn search_documents_hybrid_filtered(
         None
     };
     for (doc_id, gscore) in graph::find_graph_candidate_docs(db, &tokens, 25)? {
+        graph_hints.push(doc_id);
         if let Some(stmt) = ext_check.as_mut()
             && !stmt.exists(params![doc_id])?
         {

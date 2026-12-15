@@ -2,11 +2,11 @@ use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
 use crate::search::ai_privacy::{Exclusions, truncate_chars_whole_numbers as truncate_chars};
-use crate::db::{Database, DbResult, format_unix_date, graph, now_unix};
+use crate::db::{Database, DbResult, format_unix_date, now_unix};
 use crate::models::{
     AiCacheLookupResponse, AiCacheStoreRequest, AiCandidatesResponse, AiMatchEntry, InstantItem,
 };
-use crate::search::instant::{extract_query_tokens, search_documents_hybrid};
+use crate::search::instant::search_with_hints;
 
 const FULL_CATALOG_THRESHOLD: i64 = 400;
 const MAX_AI_CACHE_ENTRIES: i64 = 500;
@@ -168,7 +168,8 @@ pub fn collect_ai_candidates(
     }
 
     // FTS5 + Graph hints (always computed so AI receives them in the dynamic tail block)
-    let fts_hits = search_documents_hybrid(db, query, 20)?;
+    let mut hints = Vec::new();
+    let fts_hits = search_with_hints(db, query, 20, &[], &mut hints)?;
     let fts_hint_doc_ids: Vec<i64> = fts_hits
         .iter()
         .filter_map(|(_, item)| match item {
@@ -178,10 +179,9 @@ pub fn collect_ai_candidates(
         .filter(|id| !excluded_ids.contains(id))
         .collect();
 
-    let tokens = extract_query_tokens(query);
-    let graph_hint_doc_ids: Vec<i64> = graph::find_graph_candidate_docs(db, &tokens, 15)?
+    let graph_hint_doc_ids: Vec<i64> = hints
         .into_iter()
-        .map(|(id, _)| id)
+        .take(15)
         .filter(|id| !excluded_ids.contains(id))
         .collect();
 

@@ -282,15 +282,26 @@ fn search_with_filters(
         let mut word_conds = Vec::new();
         for t in tokens {
             let pat = format!("%{}%", escape_like(&t.to_lowercase()));
-            word_conds.push(
-                "(LOWER(d.filename) LIKE ? ESCAPE '\\' OR LOWER(d.folder_path) LIKE ? ESCAPE '\\'
-                  OR LOWER(COALESCE(d.toc_text, '')) LIKE ? ESCAPE '\\'
-                  OR d.id IN (SELECT doc_id FROM docs_fts WHERE body_text LIKE ? ESCAPE '\\'))"
-                    .to_string(),
-            );
-            for _ in 0..4 {
+            for _ in 0..3 {
                 args.push(Value::Text(pat.clone()));
             }
+            let body = if t.chars().count() == 2 {
+                let (lo, hi, _) = crate::db::pairs::bounds(t);
+                args.extend([Value::Text(lo), Value::Text(hi)]);
+                "SELECT m.doc_id FROM pair_vocab v CROSS JOIN document_sections m ON m.set_id=v.doc
+                 WHERE v.term>=? AND v.term<?"
+            } else {
+                args.push(Value::Text(format!(
+                    r#"body_text : "{}""#,
+                    t.to_lowercase().replace('"', "\"\"")
+                )));
+                "SELECT rowid FROM docs_fts WHERE docs_fts MATCH ?"
+            };
+            word_conds.push(format!(
+                "(LOWER(d.filename) LIKE ? ESCAPE '\\' OR LOWER(d.folder_path) LIKE ? ESCAPE '\\'
+                  OR LOWER(COALESCE(d.toc_text, '')) LIKE ? ESCAPE '\\'
+                  OR d.id IN ({body}))"
+            ));
         }
         args.push(Value::Integer(200));
         let sql = format!(

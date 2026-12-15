@@ -17,11 +17,21 @@ enum CoreBridgeError: LocalizedError {
     }
 }
 
+// A serial actor drops cancelled requests before they enter the synchronous
+// FFI call. Detached tasks would keep doing work after their parent cancelled.
+private actor InstantSearchQueue {
+    func run(_ work: @Sendable () throws -> InstantSearchResponseDTO) throws -> InstantSearchResponseDTO {
+        try Task.checkCancellation()
+        return try work()
+    }
+}
+
 /// Thread-safe bridge to Rust `BbamaCore`.
 /// Rust uses separate WAL read/write SQLite connections + lock-free scanning,
 /// so instant searches never block behind background indexing.
 final class CoreBridge: @unchecked Sendable {
     private let handle: OpaquePointer
+    private let searches = InstantSearchQueue()
 
     init(dbPath: String) throws {
         guard let ptr = dbPath.withCString({ bbama_open($0) }) else {
@@ -122,11 +132,12 @@ final class CoreBridge: @unchecked Sendable {
     }
 
     func instantSearch(_ req: InstantSearchRequestDTO) async throws -> InstantSearchResponseDTO {
-        let res = try await Task.detached(priority: .high) { [self] in
+        let res = try await searches.run { [self] in
             let json = try self.encodeJSON(req)
             let ptr = json.withCString { bbama_instant_search(self.handle, $0) }
             return try self.decodeCString(ptr, as: TolerantInstantSearchResponse.self).response
-        }.value
+        }
+        try Task.checkCancellation()
         await DuplicateCopiesStore.shared.absorb(res)
         return res
     }
@@ -204,6 +215,13 @@ final class CoreBridge: @unchecked Sendable {
         try await Task.detached(priority: .utility) { [self] in
             let ptr = bbama_get_failed_documents(self.handle, limit)
             return try self.decodeCString(ptr, as: [FailedDocumentDTO].self)
+        }.value
+    }
+
+    func maintainIndex(force: Bool) async throws -> Bool {
+        try await Task.detached(priority: .background) { [self] in
+            let ptr = bbama_maintain_index(self.handle, force ? 1 : 0)
+            return try self.decodeCString(ptr, as: Bool.self)
         }.value
     }
 

@@ -21,3 +21,6 @@ tests/
 
 # Local signing material (CSR, certificates); never commit
 secrets/
+
+# oh-my-customcode backups
+.omcustom-backup-*/

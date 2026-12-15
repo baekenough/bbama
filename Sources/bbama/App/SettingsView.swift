@@ -22,7 +22,7 @@ struct SettingsView: View {
     @ObservedObject private var updater = UpdateManager.shared
 
     private let allExtensions = [
-        "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv"
+        "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv", "html", "htm"
     ]
 
     var body: some View {

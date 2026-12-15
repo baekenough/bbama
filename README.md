@@ -12,7 +12,7 @@ A lightweight, native macOS menu-bar launcher that replaces Spotlight for everyd
 - **Instant local document search** over file names, folder paths, outlines, and body text, using SQLite FTS5 (trigram tokenizer).
 - **Extension filters**: add `.pdf` or `ext:pdf` to a query to restrict document results to that extension, or click a filter chip under the search field (see [Usage](#usage)).
 - **Document indexing** of the home directory with filesystem watching (FSEvents), BLAKE3 change detection, and exclusion rules for system, cloud, hidden, and build folders, plus an hourly incremental rescan as a safety net for changes the file watcher misses.
-  - `md`, `txt`, `csv` are parsed natively by the Rust core.
+  - `md`, `txt`, `csv`, `html`, `htm` are parsed natively by the Rust core (html: body text, title and headings via lol_html; scripts and styles are skipped).
   - `hwp`, `hwpx`, `pdf`, `docx`, `xlsx`, `pptx`, `rtf` are parsed on demand by a [kordoc](https://www.npmjs.com/package/kordoc) worker run with Bun.
 - **AI natural-language search** (`Tab` in the launcher; `⇧Tab` bypasses the cache): ranks candidates through the `claude` or `codex` CLI, with a local result cache. Optionally, a per-provider gateway base URL can be set in Settings (see [Usage](#usage)).
 - **AI memory cards**: batch-generated one-line summaries, tags, and entities per document, stored in a lightweight SQLite-based graph.
@@ -26,7 +26,7 @@ A lightweight, native macOS menu-bar launcher that replaces Spotlight for everyd
 bbama.app (single native process)
 ├── Swift 6 UI: menu bar, launcher NSPanel, settings, hotkey (Carbon), FSEvents, Quick Look
 ├── Rust core (libbbama_core.a, statically linked, C ABI with JSON payloads)
-│     scanner + BLAKE3, markdown/txt/csv parser, Korean fuzzy matcher,
+│     scanner + BLAKE3, markdown/txt/csv/html parser, Korean fuzzy matcher,
 │     calculator, SQLite (FTS5 + graph), search/catalog
 └── On-demand child processes (started when needed, then exit)
       ├── bun workers/kordoc/kordoc-worker.mjs   (binary document parsing)

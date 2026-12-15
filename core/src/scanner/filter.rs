@@ -37,7 +37,7 @@ pub const DEFAULT_EXCLUDED_DIR_NAMES: &[&str] = &[
     "bower_components",
 ];
 
-pub const NATIVE_EXTENSIONS: &[&str] = &["md", "txt", "csv"];
+pub const NATIVE_EXTENSIONS: &[&str] = &["md", "txt", "csv", "html", "htm"];
 
 pub const KORDOC_EXTENSIONS: &[&str] = &[
     "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "rtf",
@@ -160,5 +160,37 @@ impl PathFilter {
         } else {
             Some(FileParserKind::Kordoc)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filter(allowed: &[&str]) -> PathFilter {
+        PathFilter::from_config(&ScanConfig {
+            allowed_extensions: allowed.iter().map(|s| s.to_string()).collect(),
+            ..ScanConfig::default()
+        })
+    }
+
+    #[test]
+    fn html_is_native_case_insensitively() {
+        let f = filter(&[]);
+        for name in ["/x/a.html", "/x/a.htm", "/x/A.HTM", "/x/b.Html"] {
+            assert_eq!(f.classify_file(Path::new(name)), Some(FileParserKind::Native), "{name}");
+        }
+        assert_eq!(f.classify_file(Path::new("/x/a.md")), Some(FileParserKind::Native));
+        assert_eq!(f.classify_file(Path::new("/x/a.pdf")), Some(FileParserKind::Kordoc));
+    }
+
+    #[test]
+    fn html_respects_allowed_extensions() {
+        let only_md = filter(&["md"]);
+        assert_eq!(only_md.classify_file(Path::new("/x/a.html")), None);
+        let with_html = filter(&["md", ".HTML"]);
+        assert_eq!(with_html.classify_file(Path::new("/x/a.html")), Some(FileParserKind::Native));
+        assert_eq!(with_html.classify_file(Path::new("/x/a.htm")), None);
+        assert_eq!(with_html.classify_file(Path::new("/x/.hidden.html")), None);
     }
 }

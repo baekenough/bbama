@@ -505,6 +505,54 @@ mod tests {
     }
 
     #[test]
+    fn html_files_are_native_and_unchanged_after_upsert() {
+        let home = tmp_root("html-native");
+        let page = home.join("site/Index.HTML");
+        let legacy = home.join("site/old.htm");
+        write(&page, "<html><body><p>hello world</p></body></html>");
+        write(&legacy, "<html><body>legacy</body></html>");
+        write(&home.join("notes/n.md"), "# note");
+        let mut db = Database::open_in_memory().unwrap();
+
+        let diff = scan_diff(&db, &home, &ScanConfig::default()).unwrap();
+        let mut native = diff.native_files.clone();
+        native.sort();
+        let mut want = vec![
+            legacy.to_string_lossy().to_string(),
+            page.to_string_lossy().to_string(),
+            home.join("notes/n.md").to_string_lossy().to_string(),
+        ];
+        want.sort();
+        assert_eq!(native, want);
+        assert!(diff.kordoc_files.is_empty());
+        assert!(diff.placeholder_files.is_empty());
+
+        // Parse and upsert natively (what Swift does), then rescan: nothing is re-queued.
+        for p in &diff.native_files {
+            let parsed = crate::parser::markdown::parse_native_file(Path::new(p), &home).unwrap();
+            db.upsert_parsed_document(&parsed).unwrap();
+        }
+        let diff = scan_diff(&db, &home, &ScanConfig::default()).unwrap();
+        assert!(diff.native_files.is_empty());
+        assert_eq!(diff.unchanged_count, 3);
+
+        // Not allowed -> not indexed at all.
+        let cfg = ScanConfig {
+            allowed_extensions: vec!["md".to_string()],
+            ..ScanConfig::default()
+        };
+        let diff = scan_diff_with(&HashMap::new(), &home, &cfg, &not_dataless);
+        assert_eq!(diff.native_files.len(), 1);
+
+        // Online-only html is a placeholder, never read.
+        let marks_page = |p: &Path, _: &Metadata| p.ends_with("Index.HTML");
+        let diff = scan_diff_with(&HashMap::new(), &home, &ScanConfig::default(), &marks_page);
+        assert_eq!(diff.placeholder_files, vec![page.to_string_lossy().to_string()]);
+        assert!(!diff.native_files.contains(&page.to_string_lossy().to_string()));
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
     fn deleted_paths_cover_removed_roots_but_keep_unmounted_ones() {
         let base = tmp_root("deleted");
         let home = base.join("home");

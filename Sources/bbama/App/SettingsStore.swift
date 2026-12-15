@@ -280,7 +280,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     /// Default exclusion folder names (IndexingCoordinator.defaultExcludedDirNames) the user turned off.
     var disabledDefaultExcludes: [String] = []
     var allowedExtensions: [String] = [
-        "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv"
+        "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "rtf", "csv", "html", "htm"
     ]
     /// Show byte-identical copies (Downloads/Desktop, `name (1).ext`) as one search row with "외 N곳".
     var collapseDuplicates: Bool = true

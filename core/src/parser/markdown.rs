@@ -4,7 +4,7 @@ use crate::db::DbResult;
 use crate::db::documents::truncate_chars;
 use crate::models::{ParsedDocInput, SectionInput};
 
-/// Parse native text formats (.md, .txt, .csv) directly in Rust with heading-aware section splitting.
+/// Parse native text formats (.md, .txt, .csv, .html, .htm) directly in Rust with heading-aware section splitting.
 pub fn parse_native_file(file_path: &Path, home_path: &Path) -> DbResult<ParsedDocInput> {
     // Cloud placeholder (online-only): reading it would download it. Index name/path only.
     if crate::scanner::walker::is_dataless_path(file_path) {
@@ -26,8 +26,13 @@ pub fn parse_native_file(file_path: &Path, home_path: &Path) -> DbResult<ParsedD
         .unwrap_or("")
         .to_lowercase();
 
+    let mut html_preview: Option<String> = None;
     let (title, toc, has_tables, sections) = if ext == "md" {
         parse_markdown_sections(&text)
+    } else if ext == "html" || ext == "htm" {
+        let parsed = crate::parser::html::parse_html(&text);
+        html_preview = Some(truncate_chars(&parsed.preview, 800));
+        (parsed.title, parsed.toc, parsed.has_tables, parsed.sections)
     } else if ext == "csv" {
         let preview_lines: Vec<&str> = text.lines().take(200).collect();
         let content = truncate_chars(&preview_lines.join("\n"), 30_000);
@@ -61,7 +66,7 @@ pub fn parse_native_file(file_path: &Path, home_path: &Path) -> DbResult<ParsedD
         )
     };
 
-    let preview = truncate_chars(text.trim(), 800);
+    let preview = html_preview.unwrap_or_else(|| truncate_chars(text.trim(), 800));
 
     Ok(ParsedDocInput {
         path: file_path.to_string_lossy().to_string(),

@@ -224,7 +224,7 @@ actor IndexingCoordinator {
         var nativeQueue: [String] = []
         var kordocQueue: [String] = []
         var placeholderQueue: [String] = []
-        let nativeExts: Set<String> = ["md", "txt", "csv"]
+        let nativeExts: Set<String> = ["md", "txt", "csv", "html", "htm"]
 
         let roots = Self.includedRoots(settings)
         let allowed = Set(settings.allowedExtensions.map { $0.lowercased() })
@@ -379,7 +379,7 @@ actor IndexingCoordinator {
             }
         }
 
-        // 2. Native text files (.md/.txt/.csv) in Rust (~1ms each)
+        // 2. Native text files (.md/.txt/.csv/.html/.htm) in Rust (~1ms each)
         for (i, path) in nativeFiles.enumerated() {
             do {
                 _ = try await core.indexNativeFile(filePath: path, homePath: homePath)

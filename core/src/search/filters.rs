@@ -30,7 +30,7 @@ use crate::search::{hangul, instant};
 
 /// Extensions bbama indexes (scanner whitelist). `.xyz` for anything else stays a search word.
 const KNOWN_EXTS: &[&str] = &[
-    "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "csv", "rtf",
+    "hwp", "hwpx", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "md", "txt", "csv", "rtf", "html", "htm",
 ];
 
 /// Keys whose value is a type list (`형식:엑셀,pdf`). `ext:` is the core extension syntax and stays untouched.

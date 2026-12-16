@@ -140,6 +140,7 @@ Dev builds share the release app's bundle identifier (`com.sangyi.bbama`). If yo
 | `⌘Enter` | Reveal in Finder |
 | `⌘Y` | Quick Look preview |
 | `⌘C` | Copy path or bookmark URL |
+| `⌘K` | Open the action menu for the selected file (open with another app, copy the file or its path, rename, move to Trash, share) |
 | `⌘L` / `⇧⌘L` | Show the selection or result in large type / show the entire query |
 | `⌘1`–`⌘9` | Open a numbered web search when shown |
 | `Tab` | Run AI natural-language search |
@@ -148,6 +149,15 @@ Dev builds share the release app's bundle identifier (`com.sangyi.bbama`). If yo
 4. Extension filters: a whitespace-separated query word such as `.pdf` or `ext:pdf` (case-insensitive; 1-10 ASCII letters or digits, at least one letter) restricts document results to that extension. Several filters are OR-ed (`.hwp .hwpx 보고`). A query with only filters (for example `.pdf`) lists the most recently modified documents of those types. While a filter is present, apps and the calculator are not shown. Words such as `img.shields.io` or `a.pdf` are not filters.
 
    Filter chips under the search field: PDF (`.pdf`), HWP (`.hwp .hwpx`), Word (`.docx .doc`), Excel (`.xlsx .xls`), PowerPoint (`.pptx .ppt`), Markdown (`.md`), Text (`.txt`). Clicking a chip adds or removes its filter words in the query; typing the words by hand also highlights the chip.
+
+   Date, folder and type filters can be combined with extension filters and search words, for example `.pdf 견적서 최근7일 폴더:위탁`:
+
+   | Filter | Examples |
+   | --- | --- |
+   | Modified date | `오늘`, `어제`, `이번주`, `지난달`, `작년`, `최근7일`, `최근3개월`, `날짜:2026-11`, `날짜:2026-11-03` |
+   | Folder path contains | `폴더:위탁`, `in:Downloads`, `폴더:"마켓 상품"` (quote names with spaces) |
+   | Document type | `엑셀:`, `한글:`, `워드:`, `pdf:`, `형식:엑셀,pdf` |
+
 5. For AI features, pick `claude` or `codex` in Settings and make sure the CLI is installed and logged in.
 6. Optional AI gateway: in Settings → **AI 엔진** (AI engine), each provider has a **게이트웨이 주소 (Base URL)** (gateway base URL) field. Leave it empty to use no gateway.
    - Claude: the address is passed as the `ANTHROPIC_BASE_URL` environment variable (example: `http://127.0.0.1:3425`).
@@ -162,17 +172,38 @@ Dev builds share the release app's bundle identifier (`com.sangyi.bbama`). If yo
 | Type | What happens |
 | --- | --- |
 | `~/Documents/` or `/Applications/` | Browse a folder. Press → to enter a folder and ← to go up. |
+| `n 검색어`, `g 검색어`, `y 검색어` | Search the web with Naver, Google or YouTube. The web search appears at the top; press Enter to open it. See [Web search keywords](#web-search-keywords). |
 | `bm 검색어` | Search browser bookmarks locally. Chromium history is opt-in under **인덱싱**. |
 | `:하트` or `;keyword` | Paste an emoji or saved snippet into the previous app. Use ⌘Enter to copy only. Automatic snippet expansion in other apps is off by default. |
+| `cb`, `클립` or `cb 검색어` | List or search the clipboard history. Off by default; turn it on under **클립보드**. The history is stored only on this Mac. |
 | `wc 안녕하세요` or `글자수` | Count the typed text or, with no argument, the clipboard text. |
 | `맞춤법 문장` | Check spelling on this Mac. If you opt into Naver in **일반**, typed text is sent after a pause. The bare keyword always checks clipboard text locally. |
 | `dkssud`, `한영 hello`, `30평`, `10kg` | Convert a keyboard-layout typo or a measurement. Enter copies the result. |
+| `1억2천 + 500만` | Calculate with Korean number units. |
+| `1298000 부가세` or `공급가 1180000` | Split a VAT-inclusive total, or add 10% VAT to a supply price. |
+| `1298000 한글` | Write an amount in words for documents such as quotes and contracts. |
+| `오늘+45일`, `오늘+10영업일`, `12/30까지` | Calculate a date, a business day or a D-day. Korean public holidays are included for 2025–2028. |
+| `100 eur`, `$250`, `5만원 usd` | Convert currency using Hana Bank rates. Off by default; turn it on under **일반 → 환율 계산**. Only today's date is sent to the bank, not the query. |
 | `택배 6894-1234-5678` | Choose a carrier and press Enter to open the tracking page. |
 | `sc 이름` or `단축어 이름` | Run a macOS Shortcut. Option-Enter passes text after the name as input. |
 | `quit 앱이름` | Request that an app quit. Force quitting requires two Option-Enter presses. |
 | `잠금`, `잠자기`, `꺼내기`, `재시작` | Run a system command. Restart, shutdown, logout and emptying Trash require a second Enter within five seconds. |
 
-When a normal search has no results, bbama offers web searches in the order configured under **일반 → 웹 검색 키워드**. Opening a web result sends the query to that site. Turn off fallback searches there if you prefer.
+#### Web search keywords
+
+Type a keyword, a space and the search text, for example `n 견적서 양식`. The default keywords are:
+
+| Keyword | Site |
+| --- | --- |
+| `n` | Naver |
+| `g` | Google |
+| `y` | YouTube |
+
+Change, add or turn off keywords under **일반 → 웹 검색 키워드**. The URL must contain `{query}`, which is replaced with the search text. For example, the keyword `gh` with the URL `https://github.com/search?q={query}` lets you search GitHub with `gh bbama`.
+
+When a normal search has no results, bbama offers web searches in the order configured under **일반 → 웹 검색 키워드**. Opening a web result sends the query to that site. Turn off fallback searches there if you prefer, or turn on **결과가 있어도 맨 아래에 웹 검색 보여주기** to also list them below local results.
+
+#### Permissions
 
 Paste automation and the screen-lock shortcut require Accessibility permission. macOS may also ask for Automation permission when you run a system command. You can disable system commands, app quitting and Shortcuts individually under **일반 → 런처 명령**.
 

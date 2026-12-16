@@ -27,6 +27,8 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
             return
         }
 
+        WebPageOpener.startTracking()
+
         let panel = LauncherPanel(contentView: LauncherView(state: state))
         panel.onClose = { [weak self] in
             self?.state.onLauncherClosed()

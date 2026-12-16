@@ -604,7 +604,7 @@ final class AppState: ObservableObject {
             openBookmark(bookmark, inDefaultBrowser: revealInFinder)
 
         case .webSearch(let match):
-            if NSWorkspace.shared.open(match.url) {
+            if WebPageOpener.open(match.url) {
                 addLog("웹 검색: \(match.name)")
                 onRequestHideLauncher?()
             } else {

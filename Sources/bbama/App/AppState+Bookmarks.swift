@@ -32,22 +32,26 @@ extension AppState {
         return out
     }
 
-    /// ↩ opens the bookmark in the browser it came from; ⌘↩ opens it in the default browser.
+    /// ↩ opens the bookmark in an already-running browser: the browser it came from when that is
+    /// running, else the running default browser, else another running browser, and only then
+    /// launches the default browser (`WebPageOpener`). ⌘↩ always opens it in the default browser.
     func openBookmark(_ bookmark: BrowserBookmark, inDefaultBrowser: Bool) {
         guard BrowserBookmark.isOpenable(bookmark.url), let url = URL(string: bookmark.url) else {
             aiStatusText = "주소를 열 수 없습니다"
             return
         }
-        let source = BrowserBookmarkLibrary.shared.sourceInfos().first { $0.id == bookmark.sourceID }?.source
-        if !inDefaultBrowser, let source, let appURL = BookmarkBrowserApp.url(for: source) {
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config) { _, error in
-                if error != nil {
-                    Task { @MainActor in NSWorkspace.shared.open(url) }
-                }
+        let opened: Bool
+        if inDefaultBrowser {
+            opened = NSWorkspace.shared.open(url)
+        } else {
+            let source = BrowserBookmarkLibrary.shared.sourceInfos().first { $0.id == bookmark.sourceID }?.source
+            var sourceID = source?.bundleID
+            if sourceID == nil, let source, let appURL = BookmarkBrowserApp.url(for: source) {
+                sourceID = Bundle(url: appURL)?.bundleIdentifier
             }
-        } else if !NSWorkspace.shared.open(url) {
+            opened = WebPageOpener.open(url, preferredBundleID: sourceID)
+        }
+        if !opened {
             aiStatusText = "주소를 열 수 없습니다"
             return
         }

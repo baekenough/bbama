@@ -104,6 +104,42 @@ private func testWebFallback() throws {
     precondition(lenient.webSearchFallback.enabled && lenient.webSearchFallback.showWithResults)
 }
 
+private func testRunningBrowserRule() {
+    func url(_ s: String) -> URL { URL(string: s)! }
+    precondition(RunningBrowserRule.isWebPage(url("https://example.com/a")) && RunningBrowserRule.isWebPage(url("HTTP://localhost:3000")))
+    for s in ["file:///tmp/a.html", "shortcuts://", "x-apple.systempreferences:com.apple.preference.keyboard", "https:///path", "mailto:a@b.c"] {
+        precondition(!RunningBrowserRule.isWebPage(url(s)), s)
+    }
+
+    let chrome = "com.google.Chrome", safari = "com.apple.Safari", arc = "company.thebrowser.Browser"
+    let own = "com.bbama.app", notes = "com.apple.Notes"
+    let handlers: Set = [chrome, safari, arc, own]
+    func choose(_ preferred: String?, _ def: String?, _ running: [String]) -> String? {
+        RunningBrowserRule.choose(preferred: preferred, defaultBrowser: def, running: running,
+                                  webHandlers: handlers, excluding: own)
+    }
+    // 1. Running preferred (bookmark source) wins over a running default.
+    precondition(choose(arc, chrome, [notes, chrome, arc]) == arc)
+    // 2. Preferred not running → running default browser.
+    precondition(choose(arc, chrome, [notes, safari, chrome]) == chrome)
+    precondition(choose(nil, "COM.GOOGLE.CHROME", [notes, safari, chrome]) == chrome)
+    // 3. Default not running → first running https handler in the given (recency) order.
+    precondition(choose(nil, chrome, [notes, arc, safari]) == arc)
+    precondition(choose(nil, chrome, [safari, arc]) == safari)
+    // bbama itself and non-browsers are never picked, even as preferred / default.
+    precondition(choose(own, own, [own, notes]) == nil)
+    precondition(choose(nil, chrome, [own, notes, safari]) == safari)
+    // 4. Nothing suitable running → nil (caller falls back to the default browser).
+    precondition(choose(nil, chrome, [notes]) == nil && choose(nil, nil, []) == nil)
+
+    // Recency: newest-first history, then the remaining apps in launch order; stale and duplicate ids dropped.
+    let ordered = RunningBrowserRule.byRecency(running: [notes, chrome, safari, arc],
+                                               recentlyActive: [safari, "com.quit.App", notes, safari])
+    precondition(ordered == [safari, notes, chrome, arc], "\(ordered)")
+    precondition(RunningBrowserRule.byRecency(running: [chrome], recentlyActive: []) == [chrome])
+    precondition(choose(nil, "org.mozilla.firefox", ordered) == safari)
+}
+
 private func testLaunchAtLogin() throws {
     let suite = "bbama.tests.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
@@ -159,6 +195,7 @@ struct LauncherTests {
         try testLaunchAtLogin()
         testGroupedCounts()
         try testWebFallback()
+        testRunningBrowserRule()
         let text = "café".decomposedStringWithCanonicalMapping + " report"
         let hits = PreviewHighlighter.ranges(of: ["report"], in: text)
         precondition(hits.map { (text as NSString).substring(with: $0) } == ["report"])

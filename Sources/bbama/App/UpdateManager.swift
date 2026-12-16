@@ -426,7 +426,7 @@ final class UpdateManager: ObservableObject {
 
     func openReleasePage() {
         guard let url = latestRelease?.htmlURL else { return }
-        NSWorkspace.shared.open(url)
+        WebPageOpener.open(url)
     }
 
     private func cleanupWorkDir() {

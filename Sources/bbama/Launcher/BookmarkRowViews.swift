@@ -39,7 +39,7 @@ enum BookmarkRowViews {
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .help("\(bookmark.url)\n↩ \(bookmark.browserName)에서 열기 · ⌘↩ 기본 브라우저로 열기 · ⌘C 주소 복사")
+            .help("\(bookmark.url)\n↩ 떠 있는 브라우저에서 열기(\(bookmark.browserName) 우선) · ⌘↩ 기본 브라우저로 열기 · ⌘C 주소 복사")
     }
 
     static func badge(_ bookmark: BrowserBookmark) -> some View {

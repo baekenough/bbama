@@ -15,7 +15,7 @@ struct BrowserBookmarksSettingsSection: View {
     var body: some View {
         Section("브라우저 북마크") {
             Toggle("북마크도 검색 결과에 보여주기", isOn: settings.enabled)
-            Text("제목이나 주소가 맞는 북마크를 최대 3개까지 함께 보여줍니다. `bm 검색어` 또는 `북마크 검색어`로 북마크만 볼 수 있어요. ↩ 그 브라우저에서 열기 · ⌘↩ 기본 브라우저로 열기 · ⌘C 주소 복사.")
+            Text("제목이나 주소가 맞는 북마크를 최대 3개까지 함께 보여줍니다. `bm 검색어` 또는 `북마크 검색어`로 북마크만 볼 수 있어요. ↩ 이미 떠 있는 브라우저에서 열기(가져온 브라우저 우선) · ⌘↩ 기본 브라우저로 열기 · ⌘C 주소 복사.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

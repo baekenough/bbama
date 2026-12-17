@@ -189,6 +189,8 @@ Dev builds share the release app's bundle identifier (`com.sangyi.bbama`). If yo
 | `quit 앱이름` | Request that an app quit. Force quitting requires two Option-Enter presses. |
 | `잠금`, `잠자기`, `꺼내기`, `재시작` | Run a system command. Restart, shutdown, logout and emptying Trash require a second Enter within five seconds. |
 
+Web pages that bbama opens (web search results, parcel tracking pages, bookmarks and history) open in a browser that is already running: the bookmark's own browser if it is running, otherwise the default browser if it is running, otherwise the most recently used running browser. The default browser is launched only when no browser is running. `⌘Enter` on a bookmark always opens it in the default browser. Local files, including `.html` files, open as before.
+
 #### Web search keywords
 
 Type a keyword, a space and the search text, for example `n 견적서 양식`. The default keywords are:

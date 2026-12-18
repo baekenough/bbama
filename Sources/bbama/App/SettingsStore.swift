@@ -277,6 +277,8 @@ struct BbamaSettings: Codable, Equatable, Sendable {
     var extraExcludedDirs: [String] = []
     /// Extra folders scanned besides ~ (e.g. ~/OneDrive, which points into ~/Library/CloudStorage).
     var extraIncludedDirs: [String] = []
+    /// Extra folders searched for apps (Settings → 일반 → 앱 검색 폴더), for apps that are not found automatically.
+    var appSearchDirs: [String] = []
     /// Default exclusion folder names (IndexingCoordinator.defaultExcludedDirNames) the user turned off.
     var disabledDefaultExcludes: [String] = []
     var allowedExtensions: [String] = [
@@ -330,6 +332,7 @@ struct BbamaSettings: Codable, Equatable, Sendable {
         if customHotkey?.isValidGlobalHotkey == false { customHotkey = nil }
         extraExcludedDirs = field(.extraExcludedDirs, extraExcludedDirs)
         extraIncludedDirs = field(.extraIncludedDirs, extraIncludedDirs)
+        appSearchDirs = field(.appSearchDirs, appSearchDirs)
         disabledDefaultExcludes = field(.disabledDefaultExcludes, disabledDefaultExcludes)
         allowedExtensions = field(.allowedExtensions, allowedExtensions)
         collapseDuplicates = field(.collapseDuplicates, collapseDuplicates)

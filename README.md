@@ -7,7 +7,7 @@ A lightweight, native macOS menu-bar launcher that replaces Spotlight for everyd
 ## Features
 
 - **Global hotkey launcher**: a floating panel opened with `⌥Space` (default) or `⌘Space` (selectable in Settings; disable Spotlight's own `⌘Space` shortcut first).
-- **App launcher** with fuzzy matching, including Korean initial-consonant (choseong) matching.
+- **App launcher** with fuzzy matching, including Korean initial-consonant (choseong) matching. It lists apps in the standard folders, Finder and macOS's own utilities, plus apps Spotlight has indexed elsewhere (helpers inside `Library` folders are skipped). Add other folders under Settings → **일반** (General) → **앱 검색 폴더** (App search folders).
 - **Quick calculator** for arithmetic expressions.
 - **Instant local document search** over file names, folder paths, outlines, and body text, using SQLite FTS5 (trigram tokenizer).
 - **Extension filters**: add `.pdf` or `ext:pdf` to a query to restrict document results to that extension, or click a filter chip under the search field (see [Usage](#usage)).

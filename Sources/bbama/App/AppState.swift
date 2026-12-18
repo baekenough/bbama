@@ -165,6 +165,14 @@ final class AppState: ObservableObject {
         SnippetCenter.shared.bind(to: store)
 
         store.$settings
+            .map(\.appSearchDirs)
+            .removeDuplicates()
+            .sink { [weak self] folders in
+                self?.appScanner.setRegisteredFolders(folders)
+            }
+            .store(in: &cancellables)
+
+        store.$settings
             .map(\.activeHotkey)
             .removeDuplicates()
             .dropFirst()

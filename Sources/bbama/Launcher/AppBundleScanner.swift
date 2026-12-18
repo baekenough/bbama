@@ -10,7 +10,21 @@ final class AppBundleScanner {
     private var refreshedAt: ContinuousClock.Instant?
     private var refreshing = false
 
-    init() {
+    private let home: String
+    private let discover: @Sendable () -> [FoundApp]
+    private var standard: [FoundApp] = []
+    private var system: [FoundApp] = []
+    private var registered: [FoundApp] = []
+    private var discovered: [FoundApp] = []
+    private var registeredFolders: [String] = []
+    private var scanningFolders = false
+    private var discovering = false
+
+    /// `home` and `discover` are replaced in tests.
+    init(home: String = NSHomeDirectory(),
+         discover: @escaping @Sendable () -> [FoundApp] = { AppDiscovery.spotlightApps() }) {
+        self.home = home
+        self.discover = discover
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dir = appSupport.appendingPathComponent("bbama", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -26,25 +40,80 @@ final class AppBundleScanner {
         if let refreshedAt, refreshedAt.duration(to: .now) < .seconds(60) { return }
         refreshing = true
         defer { refreshing = false }
-        let scanned = await Task.detached(priority: .utility) { Self.scan() }.value
-        apps = scanned.map { item in
-            AppEntryInputDTO(name: item.name, localized_name: item.localized_name,
-                             path: item.path, bundle_id: item.bundle_id,
-                             launch_count: launchCounts[item.path] ?? 0)
-        }
+        let home = self.home
+        (standard, system) = await Task.detached(priority: .utility) {
+            (Self.scan(home: home), AppDiscovery.systemApps())
+        }.value
+        publish()
         refreshedAt = .now
+        // Not awaited: the first search must not wait for Spotlight or for a slow disk.
+        scanRegisteredFolders()
+        discoverApps()
     }
 
-    nonisolated private static func scan() -> [AppEntryInputDTO] {
+    /// Folders from Settings → 일반 → 앱 검색 폴더.
+    func setRegisteredFolders(_ folders: [String]) {
+        guard folders != registeredFolders else { return }
+        registeredFolders = folders
+        scanRegisteredFolders()
+    }
+
+    private func scanRegisteredFolders() {
+        guard !scanningFolders else { return }
+        let folders = registeredFolders
+        guard !folders.isEmpty else {
+            if !registered.isEmpty {
+                registered = []
+                publish()
+            }
+            return
+        }
+        scanningFolders = true
+        Task {
+            registered = await Self.offMain { AppDiscovery.apps(inFolders: folders) }
+            scanningFolders = false
+            publish()
+            // The list was edited during the scan.
+            if folders != registeredFolders { scanRegisteredFolders() }
+        }
+    }
+
+    private func discoverApps() {
+        guard !discovering else { return }
+        discovering = true
+        Task {
+            discovered = await Self.offMain(discover)
+            discovering = false
+            publish()
+        }
+    }
+
+    /// Disk and Spotlight calls can block for long, so they stay off Swift's small cooperative thread pool.
+    nonisolated private static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async { continuation.resume(returning: work()) }
+        }
+    }
+
+    private func publish() {
+        let merged = AppDiscovery.merge(standard: standard, system: system, registered: registered,
+                                        discovered: discovered, home: home)
+        apps = merged.map { app in
+            AppEntryInputDTO(name: app.name, localized_name: app.localizedName, path: app.path,
+                             bundle_id: app.bundleID, launch_count: launchCounts[app.path] ?? 0)
+        }
+    }
+
+    nonisolated private static func scan(home: String) -> [FoundApp] {
         let fm = FileManager.default
         let roots = [
             "/Applications",
             "/System/Applications",
             "/System/Applications/Utilities",
-            "\(NSHomeDirectory())/Applications"
+            "\(home)/Applications"
         ]
         var seen = Set<String>()
-        var collected: [AppEntryInputDTO] = []
+        var collected: [FoundApp] = []
 
         for root in roots {
             guard let items = try? fm.contentsOfDirectory(atPath: root) else { continue }
@@ -68,7 +137,7 @@ final class AppBundleScanner {
         return collected
     }
 
-    nonisolated private static func appendApp(at path: String, seen: inout Set<String>, into list: inout [AppEntryInputDTO]) {
+    nonisolated private static func appendApp(at path: String, seen: inout Set<String>, into list: inout [FoundApp]) {
         guard !seen.contains(path) else { return }
         seen.insert(path)
         let url = URL(fileURLWithPath: path)
@@ -76,12 +145,12 @@ final class AppBundleScanner {
         let localized = FileManager.default.displayName(atPath: path)
             .replacingOccurrences(of: ".app", with: "")
         let bundleId = Bundle(url: url)?.bundleIdentifier ?? ""
-        list.append(AppEntryInputDTO(
+        list.append(FoundApp(
             name: rawName,
-            localized_name: localized == rawName ? nil : localized,
+            localizedName: localized == rawName ? nil : localized,
             path: path,
-            bundle_id: bundleId,
-            launch_count: 0
+            bundleID: bundleId,
+            key: url.resolvingSymlinksInPath().path
         ))
     }
 

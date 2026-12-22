@@ -21,6 +21,130 @@ func runLauncherFeatureTests() async throws {
     testLauncherCommands()
     try testLocalTools()
     try await testQueryRouting(in: root)
+    testAppLocations()
+    try await testAppSearchFolders(in: root)
+}
+
+private func foundApp(_ path: String, _ bundleID: String = "") -> FoundApp {
+    let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+    return FoundApp(name: name, localizedName: nil, path: path, bundleID: bundleID, key: path)
+}
+
+/// Location rules on made-up paths, so they hold for any user's layout and not just this Mac's.
+private func testAppLocations() {
+    let home = "/Users/alice"
+    let shown = [
+        "/Users/alice/Downloads/Tool.app", "/Users/alice/Desktop/새 폴더/도구.app", "/Users/alice/dev/My.app",
+        "/Users/Shared/Games/Game.app", "/Volumes/Work SSD/Apps/Editor.app", "/Volumes/Disk/Library.app",
+        "/Applications/Vendor/Suite 2026/Deep.app", "/opt/homebrew/Cellar/emacs/30.1/Emacs.app",
+    ]
+    for path in shown { precondition(AppDiscovery.isLaunchable(path: path, home: home), path) }
+    let hidden = [
+        "/System/Library/CoreServices/Dock.app", "/Library/Vendor/Agent.app", "/private/tmp/Tool.app",
+        "/Users/alice/Library/Application Support/Vendor/autoupdate/Tool.app",
+        "/Users/bob/Library/Vendor/Tool.app", "/Users/alice/.Trash/Tool.app",
+        "/Applications/Editor.app/Contents/Helpers/Crash.app", "/Users/alice/x/node_modules/electron/dist/Electron.app",
+        "/opt/homebrew/Cellar/python/Python.framework/Versions/3/Resources/Python.app",
+        "/Volumes/Old Mac/System/Applications/Mail.app", "/Volumes/Old Mac/Library/Vendor/Agent.app",
+        "/Volumes/Old Mac/Users/alice/Library/Vendor/Tool.app", "/Volumes/TM/Backups.backupdb/Mac/Tool.app",
+        "/Users/alice/Downloads/Tool.dmg", "relative/Tool.app",
+    ]
+    for path in hidden { precondition(!AppDiscovery.isLaunchable(path: path, home: home), path) }
+    // A home folder outside /Users (external disk, managed Mac).
+    precondition(!AppDiscovery.isLaunchable(path: "/Volumes/Homes/alice/Library/X/Tool.app", home: "/Volumes/Homes/alice"))
+
+    // The apps listed before this feature stay first, in the same order, duplicates included.
+    let standard = [foundApp("/Applications/B.app", "b"), foundApp("/Applications/A.app", "a"),
+                    foundApp("/Applications/Old/B.app", "b")]
+    let merged = AppDiscovery.merge(
+        standard: standard,
+        system: [foundApp(AppDiscovery.finderPath, "finder"), foundApp("/System/x/A.app", "a")],
+        registered: [foundApp("/Games/G.app", "engine"), foundApp("/Games/H.app", "engine"),
+                     foundApp("/Applications/A.app", "a"), foundApp("/Games/A.app", "a")],
+        discovered: [foundApp("/Users/alice/z/deep/New.app", "new"), foundApp("/Users/alice/New.app", "new"),
+                     foundApp("/Users/alice/Downloads/A.app", "a"), foundApp("/Games/G.app", "engine"),
+                     foundApp("/Users/alice/NoID.app"), foundApp("/Users/alice/NoID2.app"),
+                     foundApp("/Library/Agent.app", "agent")],
+        home: home
+    ).map(\.path)
+    precondition(merged == standard.map(\.path) + [
+        AppDiscovery.finderPath, "/Games/G.app", "/Games/H.app", "/Games/A.app",
+        "/Users/alice/New.app", "/Users/alice/NoID.app", "/Users/alice/NoID2.app",
+    ], "\(merged)")
+
+    for value: Any in [true, 1, "1", "YES", "true"] { precondition(AppDiscovery.isTrue(value)) }
+    for value: Any? in [nil, false, 0, "0", "NO"] { precondition(!AppDiscovery.isTrue(value)) }
+}
+
+@MainActor
+private func testAppSearchFolders(in root: URL) async throws {
+    let fm = FileManager.default
+    let folder = root.appendingPathComponent("app-search")
+    func makeApp(_ relative: String, background: Bool = false) throws -> String {
+        let app = folder.appendingPathComponent(relative)
+        let contents = app.appendingPathComponent("Contents")
+        try fm.createDirectory(at: contents, withIntermediateDirectories: true)
+        var info: [String: Any] = ["CFBundleIdentifier": "test.\(app.lastPathComponent)", "CFBundlePackageType": "APPL"]
+        if background { info["LSBackgroundOnly"] = "1" }
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Info.plist"))
+        return app.path
+    }
+    let top = try makeApp("games/Top.app")
+    let deep = try makeApp("games/a/b/c/Deep.app")
+    _ = try makeApp("games/a/b/c/d/TooDeep.app")
+    _ = try makeApp("games/Agent.app", background: true)
+    _ = try makeApp("games/Top.app/Contents/Helpers/Nested.app")
+    _ = try makeApp("games/.hidden/Hidden.app")
+    let games = folder.appendingPathComponent("games").path
+    let found = AppDiscovery.apps(inFolders: [games, folder.path + "/missing"])
+    precondition(found.map(\.path) == [top, deep], "\(found.map(\.path))")
+    precondition(found.first?.bundleID == "test.Top.app")
+    precondition(AppDiscovery.apps(inFolders: [top]).map(\.path) == [top])
+
+    // Old settings files have no app folders; a damaged value must not reset the other settings.
+    func decode(_ json: String) throws -> BbamaSettings {
+        try JSONDecoder().decode(BbamaSettings.self, from: Data(json.utf8))
+    }
+    let old = try decode(#"{"maxFileSizeMB": 7}"#)
+    precondition(old.appSearchDirs.isEmpty && old.maxFileSizeMB == 7)
+    let damaged = try decode(#"{"maxFileSizeMB": 7, "appSearchDirs": "x"}"#)
+    precondition(damaged.appSearchDirs.isEmpty && damaged.maxFileSizeMB == 7)
+    var settings = BbamaSettings()
+    settings.appSearchDirs = [games]
+    let restored = try JSONDecoder().decode(BbamaSettings.self, from: JSONEncoder().encode(settings))
+    precondition(restored == settings)
+
+    func wait(_ what: String, until done: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while !done() {
+            precondition(ContinuousClock.now < deadline, "timed out: \(what)")
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    // Spotlight turned off (no results): the standard folders and Finder still work.
+    let offline = AppBundleScanner(home: root.path, discover: { [] })
+    await offline.refreshIfNeeded()
+    precondition(offline.apps.contains { $0.bundle_id == "com.apple.finder" && $0.path == AppDiscovery.finderPath })
+    let before = offline.apps.map(\.path)
+    offline.setRegisteredFolders([games])
+    try await wait("added folder") { offline.apps.contains { $0.path == deep } }
+    precondition(Array(offline.apps.map(\.path).prefix(before.count)) == before)
+    offline.setRegisteredFolders([])
+    try await wait("removed folder") { offline.apps.map(\.path) == before }
+
+    // A stuck Spotlight must not delay the app list.
+    let gate = DispatchSemaphore(value: 0)
+    let slow = AppBundleScanner(home: root.path, discover: {
+        gate.wait()
+        return [foundApp("/Users/alice/Downloads/Late.app", "late")]
+    })
+    await slow.refreshIfNeeded()
+    precondition(slow.apps.map(\.path) == before)
+    gate.signal()
+    try await wait("late result") { slow.apps.last?.path == "/Users/alice/Downloads/Late.app" }
+    precondition(Array(slow.apps.map(\.path).dropLast()) == before)
 }
 
 private func testPhysicalWatchRoots(in root: URL) throws {

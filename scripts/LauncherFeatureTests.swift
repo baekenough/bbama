@@ -37,6 +37,9 @@ private func testAppLocations() {
         "/Users/alice/Downloads/Tool.app", "/Users/alice/Desktop/새 폴더/도구.app", "/Users/alice/dev/My.app",
         "/Users/Shared/Games/Game.app", "/Volumes/Work SSD/Apps/Editor.app", "/Volumes/Disk/Library.app",
         "/Applications/Vendor/Suite 2026/Deep.app", "/opt/homebrew/Cellar/emacs/30.1/Emacs.app",
+        // Build-output folder names match whole and case-sensitively only.
+        "/Users/alice/Apps/Builder.app", "/Users/alice/buildings/Plan.app", "/Users/alice/Build/Tool.app",
+        "/Users/alice/Targets/Aim.app", "/Users/alice/distro/Tool.app", "/Users/alice/outdoor/Map.app",
     ]
     for path in shown { precondition(AppDiscovery.isLaunchable(path: path, home: home), path) }
     let hidden = [
@@ -48,6 +51,11 @@ private func testAppLocations() {
         "/Volumes/Old Mac/System/Applications/Mail.app", "/Volumes/Old Mac/Library/Vendor/Agent.app",
         "/Volumes/Old Mac/Users/alice/Library/Vendor/Tool.app", "/Volumes/TM/Backups.backupdb/Mac/Tool.app",
         "/Users/alice/Downloads/Tool.dmg", "relative/Tool.app",
+        // Build outputs Spotlight indexes on a developer's Mac.
+        "/Users/alice/workspace/projects/bbama/dist/bbama.app",
+        "/Users/alice/workspace/projects/madang/app/src-tauri/target/release/bundle/macos/madang.app",
+        "/Users/alice/dev/Tool/build/Release/Tool.app", "/Users/alice/dev/Tool/DerivedData/Build/Products/Debug/Tool.app",
+        "/Users/alice/dev/forge-app/out/App-darwin-arm64/App.app",
     ]
     for path in hidden { precondition(!AppDiscovery.isLaunchable(path: path, home: home), path) }
     // A home folder outside /Users (external disk, managed Mac).
@@ -71,6 +79,15 @@ private func testAppLocations() {
         AppDiscovery.finderPath, "/Games/G.app", "/Games/H.app", "/Games/A.app",
         "/Users/alice/New.app", "/Users/alice/NoID.app", "/Users/alice/NoID2.app",
     ], "\(merged)")
+
+    // A discovered copy without a bundle id is dropped when an app of the same name is already listed.
+    let named = AppDiscovery.merge(
+        standard: [foundApp("/Applications/bbama.app", "com.example.bbama")], system: [], registered: [],
+        discovered: [foundApp("/Users/alice/Downloads/Bbama.app"), foundApp("/Users/alice/Tools/Fresh.app"),
+                     foundApp("/Users/alice/Tools/deep/fresh.app")],
+        home: home
+    ).map(\.path)
+    precondition(named == ["/Applications/bbama.app", "/Users/alice/Tools/Fresh.app"], "\(named)")
 
     for value: Any in [true, 1, "1", "YES", "true"] { precondition(AppDiscovery.isTrue(value)) }
     for value: Any? in [nil, false, 0, "0", "NO"] { precondition(!AppDiscovery.isTrue(value)) }

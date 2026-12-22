@@ -122,9 +122,18 @@ enum AppDiscovery {
 
         let containers = [".app", ".framework", ".bundle", ".appex", ".xcarchive", ".backupdb"]
         return !parts.dropLast().contains { part in
-            part.hasPrefix(".") || part == "node_modules" || containers.contains { part.lowercased().hasSuffix($0) }
+            part.hasPrefix(".") || part == "node_modules" || buildOutputFolders.contains(part)
+                || containers.contains { part.lowercased().hasSuffix($0) }
         }
     }
+
+    /// Folders build tools write finished apps into: Xcode (`DerivedData`, legacy `build`), Cargo and Tauri
+    /// (`target`), electron-builder (`dist`), Electron Forge (`out`). Spotlight indexes these copies on a
+    /// developer's Mac, next to the installed app. `.build` (SwiftPM) is already hidden as a dot folder.
+    ///
+    /// Whole folder names only, compared case-sensitively: the tools write exactly these names, while a
+    /// folder a person made and named "Build" or "Target", or one like "buildings", is left alone.
+    static let buildOutputFolders: Set<String> = ["DerivedData", "build", "target", "dist", "out"]
 
     // MARK: - Combining
 
@@ -132,17 +141,22 @@ enum AppDiscovery {
     /// - `system` and `discovered` skip an app that is already listed (same bundle id), e.g. an installer copy
     ///   in Downloads or an old version on another disk.
     /// - `registered` only skips the same file: the user asked for that folder explicitly.
+    /// - `discovered` apps without a bundle id (Spotlight has none for some build outputs) also skip an app
+    ///   that is already listed under the same name, ignoring case.
     static func merge(standard: [FoundApp], system: [FoundApp], registered: [FoundApp],
                       discovered: [FoundApp], home: String) -> [FoundApp] {
         var result = standard
         var keys = Set(standard.map(\.key)).union(standard.map(\.path))
         var bundleIDs = Set(standard.map(\.bundleID).filter { !$0.isEmpty })
+        var names = Set(standard.flatMap(nameKeys))
 
-        func append(_ app: FoundApp, uniqueBundle: Bool) {
+        func append(_ app: FoundApp, uniqueBundle: Bool, uniqueNameWithoutID: Bool = false) {
             guard !keys.contains(app.key), !keys.contains(app.path) else { return }
             if uniqueBundle, bundleIDs.contains(app.bundleID) { return }
+            if uniqueNameWithoutID, app.bundleID.isEmpty, !names.isDisjoint(with: nameKeys(app)) { return }
             keys.formUnion([app.key, app.path])
             if !app.bundleID.isEmpty { bundleIDs.insert(app.bundleID) }
+            names.formUnion(nameKeys(app))
             result.append(app)
         }
 
@@ -153,7 +167,12 @@ enum AppDiscovery {
             .filter { isLaunchable(path: $0.path, home: home) }
             .map { (app: $0, depth: $0.path.split(separator: "/").count) }
             .sorted { ($0.depth, $0.app.path) < ($1.depth, $1.app.path) }
-            .forEach { append($0.app, uniqueBundle: true) }
+            .forEach { append($0.app, uniqueBundle: true, uniqueNameWithoutID: true) }
         return result
+    }
+
+    /// The file name and the localized name, so "Safari" also matches a copy Spotlight lists as "사파리".
+    private static func nameKeys(_ app: FoundApp) -> [String] {
+        [app.name, app.localizedName].compactMap { $0?.lowercased() }
     }
 }

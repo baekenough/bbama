@@ -1,5 +1,7 @@
 # bbama
 
+**English** | [한국어](README.ko.md)
+
 A lightweight, native macOS menu-bar launcher that replaces Spotlight for everyday tasks (app launching, calculator, instant file search) and can find documents from vague natural-language descriptions using the AI CLI you already have installed (`claude` or `codex`). It indexes Korean office formats (HWP/HWPX, PDF, DOCX, XLSX, PPTX) and uses no vector embeddings.
 
 > The UI and design documents are written in Korean.
